@@ -58,5 +58,5 @@ JA4+ itself.
 Anyone selling JA4+ as part of a product needs an OEM licence from FoxIO. This
 project is not monetized.
 
-The licence for the code in this repository is not settled yet; Apache-2.0 is
-the intended choice, for its explicit patent grant.
+The code in this repository is Apache-2.0, chosen over MIT for its explicit
+patent grant — a deliberate choice next to a patent-pending fingerprint suite.
