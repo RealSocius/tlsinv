@@ -65,7 +65,9 @@ workload)
 stop)
   mkdir -p "$out"
   for m in $(names); do
-    on "$m" "pkill -f 'tcpdump -i eth0' >/dev/null 2>&1; pkill -f bpftrace >/dev/null 2>&1; sleep 1; true"
+    # -x, not -f: a -f pattern would also match this shell's own command line
+    # and the shell would kill itself before collecting anything.
+    on "$m" "pkill -x tcpdump >/dev/null 2>&1; pkill -x bpftrace >/dev/null 2>&1; sleep 1; true"
     orb -m "$m" sudo cat "$remote/capture.pcap" > "$out/$m.pcap" 2>/dev/null || true
     orb -m "$m" sudo cat "$remote/oracle.json" > "$out/$m.oracle.json" 2>/dev/null || true
     printf '%-9s %8s bytes pcap  %4s oracle records\n' "$m" \

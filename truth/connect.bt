@@ -18,8 +18,11 @@ tracepoint:sock:inet_sock_set_state
 tracepoint:sock:inet_sock_set_state
 /args->newstate == 1 && args->protocol == 6 && args->family == 2 && @pid[args->skaddr] != 0/
 {
-  printf("{\"ts\":\"%s\",\"saddr\":\"%s\",\"sport\":%d,\"daddr\":\"%s\",\"dport\":%d,\"pid\":%d,\"comm\":\"%s\"}\n",
-    strftime("%Y-%m-%dT%H:%M:%S", nsecs), ntop(args->saddr), args->sport,
+  // Epoch, not a formatted local time: strftime renders in the host's timezone
+  // and Zeek logs UTC epochs, so anything else needs an offset that is wrong
+  // twice a year.
+  printf("{\"ts\":%s,\"saddr\":\"%s\",\"sport\":%d,\"daddr\":\"%s\",\"dport\":%d,\"pid\":%d,\"comm\":\"%s\"}\n",
+    strftime("%s", nsecs), ntop(args->saddr), args->sport,
     ntop(args->daddr), args->dport, @pid[args->skaddr], @comm[args->skaddr]);
   delete(@pid[args->skaddr]);
   delete(@comm[args->skaddr]);
