@@ -22,7 +22,7 @@ one measures it and reports it as a probability whose calibration is verifiable.
 
 | Profile | What it is |
 |---|---|
-| `lab` | A self-contained reference environment that provisions its own hosts, generates its own traffic and knows its own ground truth. Start here. |
+| `lab` | A reference environment that provisions its own hosts, drives its own traffic and knows its own ground truth completely. Start here. It reaches public HTTPS endpoints to produce handshakes, so it needs outbound network. |
 | `site` | Pointed at an existing network and an existing source of truth. |
 
 ## Two capture modes
