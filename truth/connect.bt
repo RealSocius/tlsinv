@@ -1,0 +1,28 @@
+// Which process opened which TCP connection.
+//
+// SYN_SENT runs in process context and carries pid and comm, but the source
+// port is not assigned yet. ESTABLISHED carries the source port but runs in
+// softirq, where the current process is unrelated. The socket pointer is stable
+// across both, so it links them.
+//
+// Tracepoints are stable kernel ABI; the equivalent kprobe on tcp_v4_connect is
+// not, and would break across kernel versions.
+
+tracepoint:sock:inet_sock_set_state
+/args->newstate == 2 && args->protocol == 6 && args->family == 2/
+{
+  @pid[args->skaddr] = pid;
+  @comm[args->skaddr] = comm;
+}
+
+tracepoint:sock:inet_sock_set_state
+/args->newstate == 1 && args->protocol == 6 && args->family == 2 && @pid[args->skaddr] != 0/
+{
+  printf("{\"ts\":\"%s\",\"saddr\":\"%s\",\"sport\":%d,\"daddr\":\"%s\",\"dport\":%d,\"pid\":%d,\"comm\":\"%s\"}\n",
+    strftime("%Y-%m-%dT%H:%M:%S", nsecs), ntop(args->saddr), args->sport,
+    ntop(args->daddr), args->dport, @pid[args->skaddr], @comm[args->skaddr]);
+  delete(@pid[args->skaddr]);
+  delete(@comm[args->skaddr]);
+}
+
+END { clear(@pid); clear(@comm); }
