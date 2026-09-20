@@ -1,0 +1,12 @@
+# Everything site-specific lives here. Nothing in this file belongs in the code.
+# Copy to config.yaml, which is gitignored.
+
+capture:
+  # host   - sensor runs on the observed machine, sees that machine's traffic
+  # bridge - sensor runs on a bridge, sees every host crossing it
+  mode: host
+  interface: eth0
+
+storage:
+  logs: ./logs
+  parquet: ./data
