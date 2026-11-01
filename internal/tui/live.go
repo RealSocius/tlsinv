@@ -153,7 +153,18 @@ func (v liveView) render(width, height int) string {
 	for _, e := range edges {
 		list = append(list, e)
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].count > list[j].count })
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].count != list[j].count {
+			return list[i].count > list[j].count
+		}
+		if list[i].from != list[j].from {
+			return list[i].from < list[j].from
+		}
+		if list[i].to != list[j].to {
+			return list[i].to < list[j].to
+		}
+		return list[i].service < list[j].service
+	})
 	b.WriteString("\n" + styHeading.Render("WHO TALKS TO WHOM") + styDim.Render("  last minute") + "\n")
 	maxCount := 1
 	if len(list) > 0 {
