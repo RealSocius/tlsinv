@@ -7,9 +7,11 @@ import (
 )
 
 // Link is all edges between one host and one target, whatever fingerprint.
+// Class is what the target is; New marks a link that appeared recently, which
+// is a property of the connection, not of the target.
 type Link struct {
 	From, To, Class string
-	Internal        bool
+	Internal, New   bool
 	Handshakes      int
 	Labels          []string
 }
@@ -22,11 +24,12 @@ func Links(edges []Edge) []Link {
 		k := e.FromName + "\x00" + e.Target()
 		l, ok := byKey[k]
 		if !ok {
-			l = &Link{From: e.FromName, To: e.Target(), Class: e.ClassOf(), Internal: e.Internal}
+			l = &Link{From: e.FromName, To: e.Target(), Class: e.Class, Internal: e.Internal}
 			byKey[k] = l
 			order = append(order, k)
 		}
 		l.Handshakes += e.Handshakes
+		l.New = l.New || e.New
 		for _, p := range e.Processes {
 			if !contains(l.Labels, p) {
 				l.Labels = append(l.Labels, p)
@@ -72,10 +75,14 @@ func Graph(cfg *Config, edges []Edge, format string) (string, error) {
 		}
 	}
 	label := func(l Link) string {
+		text := fmt.Sprintf("%d×", l.Handshakes)
 		if len(l.Labels) > 0 {
-			return fmt.Sprintf("%s %d×", strings.Join(l.Labels, "+"), l.Handshakes)
+			text = strings.Join(l.Labels, "+") + " " + text
 		}
-		return fmt.Sprintf("%d×", l.Handshakes)
+		if l.New {
+			text = "new · " + text
+		}
+		return text
 	}
 	var b strings.Builder
 	switch format {

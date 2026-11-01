@@ -139,6 +139,9 @@ func fanIn(ls []kit.Link, target string) []string {
 			joint = "──┤     "
 		}
 		label := styDim.Render(fmt.Sprintf("%3d×", l.Handshakes))
+		if l.New {
+			label = styWarn.Render("new ") + label
+		}
 		line := "  " + padRight(l.From, 12) + " " + label + " " + joint
 		if i == mid || len(ls) == 1 {
 			line += styOK.Render(target)
