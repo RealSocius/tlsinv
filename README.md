@@ -8,8 +8,8 @@ maps those observations to software stacks and states, for every mapping, how
 likely it is to be right — a number you can check rather than trust. Nothing is
 sent, scanned or probed.
 
-Status: early. The sensor and the ingest path work; the resolver does not exist
-yet.
+Status: early. Capture, ingest, labelling and the integrity checks work; the
+resolver does not exist yet.
 
 ## Why a confidence value
 
@@ -39,11 +39,20 @@ does not depend on where you stand.
 
 ```sh
 docker build -t tlsinv-sensor sensor/
-TLSINV_IFACE=eth0 TLSINV_LOGS=./logs sensor/run.sh
-# in another shell, produce some traffic, then:
-ingest/to_parquet.sh logs/ssl.log data/ssl.parquet
-duckdb -c "SELECT ja4, count(*) FROM read_parquet('data/ssl.parquet') GROUP BY ja4"
+TLSINV_IFACE=eth0 sensor/run.sh            # prints runs/<UTC start>-site
+# produce some traffic, then:
+ingest/process.sh runs/<run>                # pcaps -> derived/ssl.parquet
+evaluate/verify_ja4.sh runs/<run>           # recompute every JA4 independently
+evaluate/integrity.sh runs/<run> <host ip>  # did every expected host yield JA4?
 ```
+
+## Runs
+
+Every capture is a run: `runs/<UTC start>-<profile>/` with `meta.json` (code
+commit, versions, configuration), the raw captures under `raw/`, and
+`SHA256SUMS` over both. A run is never overwritten; `raw/` is made read-only as
+soon as a file is complete. Everything under `derived/` is rebuilt from `raw/`
+on demand.
 
 ## Licensing of JA4+
 
