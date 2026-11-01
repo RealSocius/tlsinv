@@ -71,7 +71,7 @@ func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 		return m, m.loadRuns()
 	case "right":
 		m.servers.runsPane = len(m.servers.runs) > 0
-		return m, nil
+		return m.explainRun(), nil
 	case "left":
 		m.servers.runsPane = false
 		return m, nil
