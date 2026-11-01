@@ -49,13 +49,13 @@ bin/tlsinv build                             # sensor and verify images
 
 `tlsinv` without arguments opens it, laid out in panes like lazygit. **Map**
 draws who calls whom. **Live** shows handshakes seconds after they
-happen, from every run that is still recording: who talks to whom in the last
-minute, and a feed. **Servers** lists where you capture and the
-runs of each, with the pipeline steps a run has gone through; `p`, `l`, `v`, `i`
-run a step on the selected run, `a` runs all of them. **Inventory** shows what
-runs where, as a tree of server → host → service; `enter` opens the
-handshakes behind a host or service, with whom it talks, `r` gives a host a
-name, `/` filters. `?` explains the rest.
+happen, from every run that is still recording, as classes, connections and
+detail. **Servers** lists where you capture and the runs of each, with the
+pipeline steps a run has gone through; `p`, `l`, `v`, `i` run a step on the
+selected run, `a` runs all of them. **Inventory** shows hosts, then a host's
+connections (who calls it, then its calls by class), then the detail with the
+handshakes behind it; `r` gives a host a name, `/` filters. `?` explains the
+rest.
 
 Servers and host names live in `~/.config/tlsinv/config.yaml`. A `local` server
 is a runs directory on this machine. Servers reached over `ssh` (deploy, remote
