@@ -256,10 +256,22 @@ func (v inventoryView) rowText(r row, width int) string {
 		return truncate(fmt.Sprintf("  %s %s  %s", arrow, name,
 			styDim.Render(count(len(r.host.Services), "service")+" · "+count(total, "handshake")+" · seen "+ago(last))), width)
 	default:
-		label := ""
-		if len(r.service.Labels) > 0 {
-			label = styOK.Render(strings.Join(r.service.Labels, ","))
+		who := styDim.Render("unknown process")
+		switch {
+		case len(r.service.Labels) > 1:
+			who = styWarn.Render("⚠ shared: " + strings.Join(r.service.Labels, " + "))
+		case len(r.service.Labels) == 1:
+			who = styOK.Render(kit.DescribeProcess(r.service.Labels[0]))
 		}
-		return truncate(fmt.Sprintf("      %-38s %-12s %5d×  seen %s", r.service.JA4, label, r.service.Handshakes, ago(r.service.Last)), width)
+		return truncate(fmt.Sprintf("      %s  %s  %s  %s", padRight(who, 30), padRight(styDim.Render(r.service.Client.String()), 44),
+			padRight("→ "+strings.Join(r.service.TalksTo, ", "), 46), styDim.Render(fmt.Sprintf("%d×", r.service.Handshakes))), width)
 	}
+}
+
+func describeAll(labels []string) string {
+	described := make([]string, len(labels))
+	for i, l := range labels {
+		described[i] = kit.DescribeProcess(l)
+	}
+	return strings.Join(described, ", ")
 }

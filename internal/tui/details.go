@@ -39,12 +39,18 @@ func (d detailsView) view(width, height int) string {
 	b.WriteString(styHeading.Render(title) + "  " + styDim.Render("on "+d.of.server) + "\n")
 	if d.of.kind == rowService {
 		s := d.of.service
-		b.WriteString(fmt.Sprintf("service  %s\n", s.JA4))
-		b.WriteString(styDim.Render(fmt.Sprintf("         %d handshakes · first %s · last %s", s.Handshakes, s.First.Format("2006-01-02 15:04"), s.Last.Format("2006-01-02 15:04"))))
-		if len(s.Labels) > 0 {
-			b.WriteString(styDim.Render(" · process ") + styOK.Render(strings.Join(s.Labels, ", ")))
+		process := "unknown (only lab runs have an oracle)"
+		switch {
+		case len(s.Labels) > 1:
+			process = styWarn.Render(describeAll(s.Labels)) + styDim.Render("  ← one fingerprint, several processes: the fingerprint alone cannot tell them apart")
+		case len(s.Labels) == 1:
+			process = styOK.Render(describeAll(s.Labels))
 		}
-		b.WriteString("\n")
+		b.WriteString(fmt.Sprintf("process      %s\n", process))
+		b.WriteString(fmt.Sprintf("fingerprint  %s\n", s.JA4))
+		b.WriteString(styDim.Render(fmt.Sprintf("             %s %s, SNI sent: %t, cipher-suite hash %s (equal hash = same TLS library)",
+			s.Client.Protocol, s.Client, s.Client.SNI, s.Client.CipherHash)) + "\n")
+		b.WriteString(fmt.Sprintf("seen         %d handshakes · first %s · last %s (UTC)\n", s.Handshakes, s.First.Format("2006-01-02 15:04"), s.Last.Format("2006-01-02 15:04")))
 	} else {
 		b.WriteString(styDim.Render(fmt.Sprintf("%d services", len(d.of.host.Services))) + "\n")
 	}

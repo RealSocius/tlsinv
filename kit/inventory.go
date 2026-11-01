@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,11 +15,13 @@ import (
 
 // Service is, until the resolver exists, one JA4 fingerprint seen from a host.
 type Service struct {
-	JA4        string    `json:"ja4"`
-	Handshakes int       `json:"handshakes"`
-	First      time.Time `json:"first"`
-	Last       time.Time `json:"last"`
-	Labels     []string  `json:"labels"`
+	JA4        string      `json:"ja4"`
+	Handshakes int         `json:"handshakes"`
+	First      time.Time   `json:"first"`
+	Last       time.Time   `json:"last"`
+	Labels     []string    `json:"labels"`
+	TalksTo    []string    `json:"talks_to"`
+	Client     Fingerprint `json:"client"`
 }
 
 type Host struct {
@@ -53,11 +56,18 @@ func Inventory(s *Server) ([]Host, error) {
 		First      string   `json:"first"`
 		Last       string   `json:"last"`
 		Labels     []string `json:"labels"`
+		TalksTo    []string `json:"talks_to"`
 	}
 	err = query(s.Runs, `SELECT ip, ja4, count(*) AS handshakes,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
-			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS labels
-		FROM (`+from+`) WHERE ja4 IS NOT NULL GROUP BY ip, ja4`, &rows)
+			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS labels,
+			list(sni ORDER BY n DESC)[1:3] AS talks_to
+		FROM (SELECT *, count(*) OVER (PARTITION BY ip, ja4, sni) AS n FROM (`+from+`))
+		WHERE ja4 IS NOT NULL GROUP BY ip, ja4`, &rows)
+	if err != nil {
+		return nil, err
+	}
+	known, err := machineNames(s)
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +76,9 @@ func Inventory(s *Server) ([]Host, error) {
 		h, ok := hosts[r.IP]
 		if !ok {
 			h = &Host{IP: r.IP, Name: s.HostName(r.IP)}
+			if h.Name == r.IP && known[r.IP] != "" {
+				h.Name = known[r.IP]
+			}
 			hosts[r.IP] = h
 		}
 		first, err := time.Parse(time.RFC3339, r.First)
@@ -76,7 +89,8 @@ func Inventory(s *Server) ([]Host, error) {
 		if err != nil {
 			return nil, err
 		}
-		h.Services = append(h.Services, Service{JA4: r.JA4, Handshakes: r.Handshakes, First: first, Last: last, Labels: r.Labels})
+		h.Services = append(h.Services, Service{JA4: r.JA4, Handshakes: r.Handshakes, First: first, Last: last,
+			Labels: r.Labels, TalksTo: distinct(r.TalksTo), Client: ParseJA4(r.JA4)})
 	}
 	list := make([]Host, 0, len(hosts))
 	for _, h := range hosts {
@@ -182,4 +196,45 @@ func hostLess(a, b Host) bool {
 		return a.IP < b.IP
 	}
 	return aIP.Less(bIP)
+}
+
+// machineNames maps addresses to the machine names lab runs record in
+// meta.json. A name given in the config still wins.
+func machineNames(s *Server) (map[string]string, error) {
+	metas, err := filepath.Glob(filepath.Join(s.Runs, "*", "meta.json"))
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	for _, path := range metas {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var meta struct {
+			Machines []struct {
+				Name string `json:"name"`
+				IP   string `json:"ip"`
+			} `json:"machines"`
+		}
+		if err := json.Unmarshal(data, &meta); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		for _, m := range meta.Machines {
+			names[m.IP] = m.Name
+		}
+	}
+	return names, nil
+}
+
+func distinct(items []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, item := range items {
+		if item != "" && !seen[item] {
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	return out
 }
