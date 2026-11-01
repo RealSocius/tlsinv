@@ -14,6 +14,7 @@ type Edge struct {
 	To         string      `json:"to"`
 	ToName     string      `json:"to_name"`
 	SNI        string      `json:"sni"`
+	Addresses  int         `json:"addresses"`
 	JA4        string      `json:"ja4"`
 	Client     Fingerprint `json:"client"`
 	Processes  []string    `json:"processes"`
@@ -35,6 +36,7 @@ func Edges(cfg *Config, s *Server) ([]Edge, error) {
 	var rows []struct {
 		IP        string   `json:"ip"`
 		Dst       string   `json:"dst"`
+		Addresses int      `json:"addresses"`
 		SNI       string   `json:"sni"`
 		JA4       string   `json:"ja4"`
 		N         int      `json:"n"`
@@ -43,11 +45,15 @@ func Edges(cfg *Config, s *Server) ([]Edge, error) {
 		Processes []string `json:"processes"`
 		Earliest  string   `json:"earliest"`
 	}
-	err = query(s.Runs, `SELECT ip, dst, coalesce(sni, '') AS sni, ja4, count(*) AS n,
+	// A destination is its server name where the client sent one: services
+	// behind a CDN answer from many changing addresses, and grouping by address
+	// split one connection into many.
+	err = query(s.Runs, `SELECT ip, min(dst) AS dst, count(DISTINCT dst) AS addresses, coalesce(sni, '') AS sni, ja4, count(*) AS n,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
 			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS processes,
 			strftime(min(min(t)) OVER (), '%Y-%m-%dT%H:%M:%SZ') AS earliest
-		FROM (`+from+`) WHERE ja4 IS NOT NULL GROUP BY ip, dst, sni, ja4`, &rows)
+		FROM (`+from+`) WHERE ja4 IS NOT NULL
+		GROUP BY ip, ja4, coalesce(sni, ''), CASE WHEN coalesce(sni, '') = '' THEN dst END`, &rows)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +76,7 @@ func Edges(cfg *Config, s *Server) ([]Edge, error) {
 			return nil, err
 		}
 		e := Edge{Server: s.Name, From: r.IP, FromName: nameOf(s, known, r.IP), To: r.Dst, ToName: nameOf(s, known, r.Dst),
-			SNI: r.SNI, JA4: r.JA4, Client: ParseJA4(r.JA4), Processes: r.Processes,
+			SNI: r.SNI, Addresses: r.Addresses, JA4: r.JA4, Client: ParseJA4(r.JA4), Processes: r.Processes,
 			Handshakes: r.N, First: first, Last: last, Internal: Internal(r.Dst, known)}
 		e.Class = cfg.Classify(e.Internal, e.SNI)
 		e.New = time.Since(first) < NewWindow && first.Sub(earliest) > NewWindow
@@ -103,7 +109,10 @@ func SortEdges(cfg *Config, edges []Edge) {
 		if a.Target() != b.Target() {
 			return a.Target() < b.Target()
 		}
-		return a.JA4 < b.JA4
+		if a.JA4 != b.JA4 {
+			return a.JA4 < b.JA4
+		}
+		return a.To < b.To
 	})
 }
 

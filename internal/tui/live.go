@@ -133,7 +133,21 @@ func (v *liveView) move(by int) {
 // the last minute.
 type liveEdge struct {
 	kit.Edge
-	events []kit.LiveEvent
+	events    []kit.LiveEvent
+	addresses map[string]bool
+}
+
+// liveTarget is the destination as kit.Edge.Target reads it, so live and
+// processed connections are keyed alike.
+func liveTarget(e kit.LiveEvent) string {
+	switch {
+	case e.ToName != e.To:
+		return e.ToName
+	case e.SNI != "":
+		return e.SNI
+	default:
+		return e.To
+	}
 }
 
 // liveEdges groups the last minute by class, in priority order.
@@ -144,17 +158,22 @@ func (m model) liveEdges() ([]string, map[string][]liveEdge) {
 		if now.Sub(e.Time) > liveWindow {
 			continue
 		}
-		k := e.FromName + "\x00" + e.To + "\x00" + e.SNI + "\x00" + e.JA4
+		k := e.FromName + "\x00" + liveTarget(e) + "\x00" + e.JA4
 		le, ok := byKey[k]
 		if !ok {
 			internal := e.ToName != e.To || kit.Internal(e.To, nil)
 			le = &liveEdge{Edge: kit.Edge{From: e.From, FromName: e.FromName, To: e.To, ToName: e.ToName, SNI: e.SNI,
-				JA4: e.JA4, Client: e.Client, Internal: internal, Class: m.cfg.Classify(internal, e.SNI), First: e.Time}}
+				JA4: e.JA4, Client: e.Client, Internal: internal, Class: m.cfg.Classify(internal, e.SNI), First: e.Time},
+				addresses: map[string]bool{}}
 			byKey[k] = le
 		}
 		le.Handshakes++
 		le.Last = e.Time
 		le.events = append(le.events, e)
+		if !le.addresses[e.To] {
+			le.addresses[e.To] = true
+			le.Addresses++
+		}
 	}
 	all := make([]kit.Edge, 0, len(byKey))
 	for _, le := range byKey {
@@ -164,7 +183,7 @@ func (m model) liveEdges() ([]string, map[string][]liveEdge) {
 	groups := map[string][]liveEdge{}
 	var order []string
 	for _, e := range all {
-		k := e.FromName + "\x00" + e.To + "\x00" + e.SNI + "\x00" + e.JA4
+		k := e.FromName + "\x00" + e.Target() + "\x00" + e.JA4
 		if _, ok := groups[e.ClassOf()]; !ok {
 			order = append(order, e.ClassOf())
 		}
@@ -226,7 +245,7 @@ func (m model) renderLive(width, height int) string {
 		styHeading.Render(e.FromName + " → " + e.Target()),
 		styDim.Render(scope + " · class " + e.Class),
 		"",
-		"address      " + e.To,
+		"address      " + addressText(e.Edge),
 		"server name  " + e.SNI,
 		"fingerprint  " + e.JA4,
 		styDim.Render("             " + e.Client.String()),

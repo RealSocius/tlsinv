@@ -358,7 +358,7 @@ func edgeDetail(e kit.Edge) []string {
 		styDim.Render(scope + " · class " + e.Class),
 		"",
 		"process      " + process,
-		"address      " + e.To,
+		"address      " + addressText(e),
 		"server name  " + e.SNI,
 		"fingerprint  " + e.JA4,
 		styDim.Render("             " + e.Client.String()),
@@ -376,4 +376,11 @@ func describeAll(labels []string) string {
 		described[i] = kit.DescribeProcess(l)
 	}
 	return strings.Join(described, ", ")
+}
+
+func addressText(e kit.Edge) string {
+	if e.Addresses > 1 {
+		return fmt.Sprintf("%s and %d more (one name, several addresses)", e.To, e.Addresses-1)
+	}
+	return e.To
 }
