@@ -10,6 +10,24 @@ CREATE TEMP TABLE zeek AS
   SELECT filename, "id.orig_h" AS src, "id.orig_p" AS srcport, "id.resp_h" AS dst, "id.resp_p" AS dstport, ja4
   FROM 'derived/ssl.parquet' WHERE ja4 IS NOT NULL;
 
+-- The reference calls the side it sees first the source. When a pcap starts
+-- between a connection's SYN and SYN-ACK, which rotation does, that is the
+-- server; Zeek orients by the ClientHello. Such rows are turned around when
+-- Zeek has the reverse four-tuple in the same file; the fingerprint must still
+-- match.
+CREATE TEMP TABLE ref_oriented AS
+  SELECT r.filename,
+         CASE WHEN fwd.src IS NULL AND rev.src IS NOT NULL THEN r.dst ELSE r.src END AS src,
+         CASE WHEN fwd.src IS NULL AND rev.src IS NOT NULL THEN r.dstport ELSE r.srcport END AS srcport,
+         CASE WHEN fwd.src IS NULL AND rev.src IS NOT NULL THEN r.src ELSE r.dst END AS dst,
+         CASE WHEN fwd.src IS NULL AND rev.src IS NOT NULL THEN r.srcport ELSE r.dstport END AS dstport,
+         r.ja4, r.ja4_r
+  FROM ref r
+  LEFT JOIN zeek fwd ON fwd.filename = r.filename AND fwd.src = r.src AND fwd.srcport = r.srcport
+                    AND fwd.dst = r.dst AND fwd.dstport = r.dstport
+  LEFT JOIN zeek rev ON rev.filename = r.filename AND rev.src = r.dst AND rev.srcport = r.dstport
+                    AND rev.dst = r.src AND rev.dstport = r.srcport;
+
 COPY (
   SELECT filename, src, srcport, dst, dstport, z.ja4 AS zeek_ja4, r.ja4 AS reference_ja4,
          CASE WHEN z.ja4 IS NULL THEN 'reference only'
@@ -18,7 +36,7 @@ COPY (
               WHEN split_part(r.ja4_r, '_', 3) LIKE '%0032%'
                AND z.ja4[1:23] = r.ja4[1:23] THEN 'reference defect: signature_algorithms_cert'
               ELSE 'mismatch' END AS verdict
-  FROM zeek z FULL JOIN ref r USING (filename, src, srcport, dst, dstport)
+  FROM zeek z FULL JOIN ref_oriented r USING (filename, src, srcport, dst, dstport)
   ORDER BY ALL
 ) TO 'derived/ja4_verify.parquet' (FORMAT parquet);
 

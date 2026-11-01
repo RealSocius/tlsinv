@@ -42,12 +42,15 @@ func Process(r run.Run, out io.Writer) error {
 	if err := checkProvenance(r); err != nil {
 		return err
 	}
+	var todo []string
 	for _, pcap := range pcaps {
-		target := r.Path("derived", "ssl", run.DerivedName(pcap)+".json")
-		if _, err := os.Stat(target); err == nil {
-			continue
+		if _, err := os.Stat(r.Path("derived", "ssl", run.DerivedName(pcap)+".json")); err != nil {
+			todo = append(todo, pcap)
 		}
-		if err := zeek(r.Dir, pcap, target, out); err != nil {
+	}
+	if len(todo) > 0 {
+		fmt.Fprintf(out, "zeek over %d pcaps …\n", len(todo))
+		if err := zeek(r, todo, out); err != nil {
 			return err
 		}
 	}
@@ -98,8 +101,9 @@ func checkProvenance(r run.Run) error {
 	return nil
 }
 
-// zeek writes ssl.log of one pcap (relative to the run directory dir) as JSON
-// lines to out, and remarks about the file to out with .log in place of .json.
+// zeek runs Zeek over the given pcaps of a run, in one container and in
+// parallel: started one container per file, the container start dominated.
+// Each pcap yields derived/ssl/<name>.json and a .log with remarks.
 //
 // A sensor that dies mid-write leaves a partial last packet. Zeek stops there
 // with exit 1 and drops every connection still open at that point. tcpdump -r
@@ -108,46 +112,73 @@ func checkProvenance(r run.Run) error {
 //
 // -C: virtual NICs offload checksum computation, so Zeek would drop every
 // packet as corrupt and silently produce no ssl.log at all.
-func zeek(dir, pcap, out string, progress io.Writer) error {
+func zeek(r run.Run, pcaps []string, progress io.Writer) error {
 	work, err := os.MkdirTemp("", "tlsinv-zeek-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
-	output, err := sh.Out("", nil, "docker", "run", "--rm", "-v", filepath.Join(dir, pcap)+":/in.pcap:ro", "-v", work+":/out", "-w", "/out",
-		docker.SensorImage, "sh", "-c", `
-			tcpdump -r /in.pcap -w /out/clean.pcap 2>/out/tcpdump.err
-			grep -h truncated /out/tcpdump.err
-			zeek -C -r /out/clean.pcap local LogAscii::use_json=T >/dev/null`)
+	var list strings.Builder
+	for _, p := range pcaps {
+		fmt.Fprintf(&list, "%s %s\n", p, run.DerivedName(p))
+	}
+	if err := os.WriteFile(filepath.Join(work, "list"), []byte(list.String()), 0o644); err != nil {
+		return err
+	}
+	_, err = sh.Out("", nil, "docker", "run", "--rm", "-v", r.Dir+":/run:ro", "-v", work+":/work",
+		docker.SensorImage, "sh", "-c", `xargs -P "$(nproc)" -n 2 sh -c '
+			d="/work/$2"; mkdir -p "$d" && cd "$d"
+			tcpdump -r "/run/$1" -w clean.pcap 2>tcpdump.err
+			zeek -C -r clean.pcap local LogAscii::use_json=T >/dev/null 2>zeek.err; echo $? > exit
+			rm -f clean.pcap' _ < /work/list`)
 	if err != nil {
 		return err
 	}
-	var remarks []string
-	if line := strings.TrimSpace(output); line != "" {
-		remarks = append(remarks, pcap+": "+line)
-	}
-	ssl, sslErr := os.ReadFile(filepath.Join(work, "ssl.log"))
-	if os.IsNotExist(sslErr) {
-		// Connections without a TLS handshake are legitimate in a single file;
-		// across a whole run they are the checksum failure, which 'tlsinv integrity'
-		// catches per host.
-		if _, err := os.Stat(filepath.Join(work, "conn.log")); err == nil {
-			remarks = append(remarks, pcap+": connections but no TLS handshake")
+	for _, pcap := range pcaps {
+		name := run.DerivedName(pcap)
+		dir := filepath.Join(work, name)
+		code, err := os.ReadFile(filepath.Join(dir, "exit"))
+		if err != nil {
+			return fmt.Errorf("%s: zeek did not run: %w", pcap, err)
 		}
-	} else if sslErr != nil {
-		return sslErr
+		if strings.TrimSpace(string(code)) != "0" {
+			msg, _ := os.ReadFile(filepath.Join(dir, "zeek.err"))
+			return fmt.Errorf("%s: zeek exit %s: %s", pcap, strings.TrimSpace(string(code)), strings.TrimSpace(string(msg)))
+		}
+		var remarks []string
+		if trunc, err := os.ReadFile(filepath.Join(dir, "tcpdump.err")); err == nil {
+			for _, line := range strings.Split(string(trunc), "\n") {
+				if strings.Contains(line, "truncated") {
+					remarks = append(remarks, pcap+": "+strings.TrimSpace(line))
+				}
+			}
+		}
+		ssl, sslErr := os.ReadFile(filepath.Join(dir, "ssl.log"))
+		if os.IsNotExist(sslErr) {
+			// Connections without a TLS handshake are legitimate in a single
+			// file; across a whole run they are the checksum failure, which
+			// 'tlsinv integrity' catches per host.
+			if _, err := os.Stat(filepath.Join(dir, "conn.log")); err == nil {
+				remarks = append(remarks, pcap+": connections but no TLS handshake")
+			}
+		} else if sslErr != nil {
+			return sslErr
+		}
+		target := r.Path("derived", "ssl", name+".json")
+		if err := os.WriteFile(strings.TrimSuffix(target, ".json")+".log", []byte(strings.Join(remarks, "\n")), 0o644); err != nil {
+			return err
+		}
+		for _, remark := range remarks {
+			fmt.Fprintln(progress, remark)
+		}
+		if err := os.WriteFile(target+".tmp", ssl, 0o644); err != nil {
+			return err
+		}
+		if err := os.Rename(target+".tmp", target); err != nil {
+			return err
+		}
 	}
-	logPath := strings.TrimSuffix(out, ".json") + ".log"
-	if err := os.WriteFile(logPath, []byte(strings.Join(remarks, "\n")), 0o644); err != nil {
-		return err
-	}
-	for _, remark := range remarks {
-		fmt.Fprintln(progress, remark)
-	}
-	if err := os.WriteFile(out+".tmp", ssl, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(out+".tmp", out)
+	return nil
 }
 
 // completed drops the newest pcap of each sensor directory: while a run is

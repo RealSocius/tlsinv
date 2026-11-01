@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -35,6 +36,16 @@ func Label(r run.Run, out io.Writer) error {
 	machines, err := labMachines(r)
 	if err != nil {
 		return err
+	}
+	oracles, err := filepath.Glob(r.Path("raw", "*.oracle.json"))
+	if err != nil {
+		return err
+	}
+	if len(oracles) == 0 {
+		if r.Recording() {
+			return errors.New("the run is still recording: the oracle's records are collected when it stops (lab.sh stop); label after that")
+		}
+		return errors.New("this run has no oracle records (raw/*.oracle.json), so there is nothing to label from")
 	}
 	var lines []string
 	for _, m := range machines {
@@ -67,16 +78,19 @@ func Verify(r run.Run, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var todo []string
 	for _, pcap := range pcaps {
 		name := run.DerivedName(pcap)
 		if _, err := os.Stat(r.Path("derived", "ssl", name+".json")); err != nil {
 			continue
 		}
-		target := r.Path("derived", "reference", name+".json")
-		if _, err := os.Stat(target); err == nil {
-			continue
+		if _, err := os.Stat(r.Path("derived", "reference", name+".json")); err != nil {
+			todo = append(todo, pcap)
 		}
-		if err := reference(r.Path(pcap), name, target); err != nil {
+	}
+	if len(todo) > 0 {
+		fmt.Fprintf(out, "reference JA4 over %d pcaps …\n", len(todo))
+		if err := references(r, todo); err != nil {
 			return err
 		}
 	}
@@ -138,11 +152,50 @@ func Check(r run.Run, expected []string, out io.Writer) error {
 	return nil
 }
 
-func reference(pcap, name, out string) error {
-	output, err := sh.Out("", nil, "docker", "run", "--rm", "-v", pcap+":/in.pcap:ro", docker.VerifyImage, "/in.pcap", "-J", "--ja4")
+// references runs the reference implementation over the pcaps in one
+// container, in parallel, and writes derived/reference/<name>.json for each.
+func references(r run.Run, pcaps []string) error {
+	work, err := os.MkdirTemp("", "tlsinv-reference-")
 	if err != nil {
 		return err
 	}
+	defer os.RemoveAll(work)
+	var list strings.Builder
+	for _, p := range pcaps {
+		fmt.Fprintf(&list, "%s %s\n", p, run.DerivedName(p))
+	}
+	if err := os.WriteFile(work+"/list", []byte(list.String()), 0o644); err != nil {
+		return err
+	}
+	_, err = sh.Out("", nil, "docker", "run", "--rm", "--entrypoint", "sh", "-v", r.Dir+":/run:ro", "-v", work+":/work",
+		docker.VerifyImage, "-c", `xargs -P "$(nproc)" -n 2 sh -c '
+			python3 /ja4/ja4.py "/run/$1" -J --ja4 > "/work/$2.json" 2> "/work/$2.err"; echo $? > "/work/$2.exit"' _ < /work/list`)
+	if err != nil {
+		return err
+	}
+	for _, pcap := range pcaps {
+		name := run.DerivedName(pcap)
+		code, err := os.ReadFile(work + "/" + name + ".exit")
+		if err != nil {
+			return fmt.Errorf("%s: reference did not run: %w", pcap, err)
+		}
+		if strings.TrimSpace(string(code)) != "0" {
+			msg, _ := os.ReadFile(work + "/" + name + ".err")
+			return fmt.Errorf("%s: reference exit %s: %s", pcap, strings.TrimSpace(string(code)), strings.TrimSpace(string(msg)))
+		}
+		output, err := os.ReadFile(work + "/" + name + ".json")
+		if err != nil {
+			return err
+		}
+		if err := reference(string(output), name, r.Path("derived", "reference", name+".json")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reference turns the implementation's output for one pcap into JSON lines.
+func reference(output, name, out string) error {
 	var buf bytes.Buffer
 	dec := json.NewDecoder(strings.NewReader(output))
 	for {
