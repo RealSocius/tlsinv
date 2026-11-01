@@ -47,7 +47,8 @@ bin/tlsinv build                             # sensor and verify images
 
 ## The terminal UI
 
-`tlsinv` without arguments opens it. **Live** shows handshakes seconds after they
+`tlsinv` without arguments opens it, laid out in panes like lazygit. **Map**
+draws who calls whom. **Live** shows handshakes seconds after they
 happen, from every run that is still recording: who talks to whom in the last
 minute, and a feed. **Servers** lists where you capture and the
 runs of each, with the pipeline steps a run has gone through; `p`, `l`, `v`, `i`
@@ -59,6 +60,23 @@ name, `/` filters. `?` explains the rest.
 Servers and host names live in `~/.config/tlsinv/config.yaml`. A `local` server
 is a runs directory on this machine. Servers reached over `ssh` (deploy, remote
 capture, sync) are next; until then they are listed with an explanatory error.
+
+Connections are judged, not just listed: every one gets a class, and classes
+have a priority. The defaults, most important first, are new (first seen in the
+last 24 h), dependency (host to host inside the network), unknown-external,
+registry, code-hosting and os-updates. Both are set in the config:
+
+```yaml
+classify:                         # first match wins
+  - { scope: internal, class: dependency }
+  - { sni: "*.ubuntu.com", class: os-updates }
+  - { sni: "registry-1.docker.io", class: registry }
+  - { scope: external, class: unknown-external }
+priority: [new, dependency, unknown-external, registry, os-updates]
+```
+
+`tlsinv graph --format mermaid` (or `dot`) draws who calls whom with the same
+classes, for documents.
 
 All of it goes through [`kit/`](kit), which holds no UI code, so another front
 end can sit on the same backend.

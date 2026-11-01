@@ -6,35 +6,36 @@ import (
 	"strings"
 )
 
-// link is all edges between one host and one target, whatever fingerprint.
-type link struct {
-	from, to, class string
-	internal        bool
-	handshakes      int
-	labels          []string
+// Link is all edges between one host and one target, whatever fingerprint.
+type Link struct {
+	From, To, Class string
+	Internal        bool
+	Handshakes      int
+	Labels          []string
 }
 
-func links(edges []Edge) []link {
-	byKey := map[string]*link{}
+// Links folds edges into one link per host and target, in the edges' order.
+func Links(edges []Edge) []Link {
+	byKey := map[string]*Link{}
 	var order []string
 	for _, e := range edges {
 		k := e.FromName + "\x00" + e.Target()
 		l, ok := byKey[k]
 		if !ok {
-			l = &link{from: e.FromName, to: e.Target(), class: e.ClassOf(), internal: e.Internal}
+			l = &Link{From: e.FromName, To: e.Target(), Class: e.ClassOf(), Internal: e.Internal}
 			byKey[k] = l
 			order = append(order, k)
 		}
-		l.handshakes += e.Handshakes
+		l.Handshakes += e.Handshakes
 		for _, p := range e.Processes {
-			if !contains(l.labels, p) {
-				l.labels = append(l.labels, p)
+			if !contains(l.Labels, p) {
+				l.Labels = append(l.Labels, p)
 			}
 		}
 	}
-	out := make([]link, 0, len(order))
+	out := make([]Link, 0, len(order))
 	for _, k := range order {
-		sort.Strings(byKey[k].labels)
+		sort.Strings(byKey[k].Labels)
 		out = append(out, *byKey[k])
 	}
 	return out
@@ -43,7 +44,7 @@ func links(edges []Edge) []link {
 // Graph renders who calls whom as Mermaid or Graphviz DOT. Internal hosts
 // are plain nodes; external destinations are grouped by class.
 func Graph(cfg *Config, edges []Edge, format string) (string, error) {
-	ls := links(edges)
+	ls := Links(edges)
 	id := map[string]string{}
 	node := func(name string) string {
 		if v, ok := id[name]; ok {
@@ -58,7 +59,7 @@ func Graph(cfg *Config, edges []Edge, format string) (string, error) {
 		for _, n := range []struct {
 			name     string
 			internal bool
-		}{{l.from, true}, {l.to, l.internal}} {
+		}{{l.From, true}, {l.To, l.Internal}} {
 			if _, seen := id[n.name]; seen {
 				continue
 			}
@@ -66,15 +67,15 @@ func Graph(cfg *Config, edges []Edge, format string) (string, error) {
 			if n.internal {
 				internal = append(internal, n.name)
 			} else {
-				external[l.class] = append(external[l.class], n.name)
+				external[l.Class] = append(external[l.Class], n.name)
 			}
 		}
 	}
-	label := func(l link) string {
-		if len(l.labels) > 0 {
-			return fmt.Sprintf("%s %d×", strings.Join(l.labels, "+"), l.handshakes)
+	label := func(l Link) string {
+		if len(l.Labels) > 0 {
+			return fmt.Sprintf("%s %d×", strings.Join(l.Labels, "+"), l.Handshakes)
 		}
-		return fmt.Sprintf("%d×", l.handshakes)
+		return fmt.Sprintf("%d×", l.Handshakes)
 	}
 	var b strings.Builder
 	switch format {
@@ -94,7 +95,7 @@ func Graph(cfg *Config, edges []Edge, format string) (string, error) {
 			b.WriteString("  end\n")
 		}
 		for _, l := range ls {
-			fmt.Fprintf(&b, "  %s -->|%q| %s\n", id[l.from], label(l), id[l.to])
+			fmt.Fprintf(&b, "  %s -->|%q| %s\n", id[l.From], label(l), id[l.To])
 		}
 	case "dot":
 		b.WriteString("digraph tlsinv {\n  rankdir=LR;\n  node [shape=box];\n")
@@ -112,7 +113,7 @@ func Graph(cfg *Config, edges []Edge, format string) (string, error) {
 			b.WriteString("  }\n")
 		}
 		for _, l := range ls {
-			fmt.Fprintf(&b, "  %s -> %s [label=%q];\n", id[l.from], id[l.to], label(l))
+			fmt.Fprintf(&b, "  %s -> %s [label=%q];\n", id[l.From], id[l.To], label(l))
 		}
 		b.WriteString("}\n")
 	default:

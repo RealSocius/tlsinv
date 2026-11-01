@@ -20,9 +20,10 @@ const (
 	tabServers tab = iota
 	tabInventory
 	tabLive
+	tabMap
 )
 
-var tabNames = []string{"Servers", "Inventory", "Live"}
+var tabNames = []string{"Servers", "Inventory", "Live", "Map"}
 
 type model struct {
 	cfg           *kit.Config
@@ -31,6 +32,7 @@ type model struct {
 	servers       serversView
 	inventory     inventoryView
 	live          liveView
+	mapv          mapView
 	form          *serverForm
 	rename        *renameForm
 	help          bool
@@ -170,6 +172,8 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.servers.key(m, msg.String())
 	case tabLive:
 		return m.live.key(m, msg.String())
+	case tabMap:
+		return m.mapv.key(m, msg.String()), nil
 	}
 	return m.inventory.key(m, msg.String())
 }
@@ -202,6 +206,8 @@ func (m model) View() tea.View {
 		body = m.servers.view(m, m.width, bodyHeight)
 	case m.tab == tabLive:
 		body = m.renderLive(m.width, bodyHeight)
+	case m.tab == tabMap:
+		body = m.renderMap(m.width, bodyHeight)
 	default:
 		body = m.renderInventory(m.width, bodyHeight)
 	}
@@ -255,6 +261,8 @@ func (m model) hints() string {
 		return "any key closes"
 	case m.tab == tabServers:
 		return "↑/↓ server · ←/→ pane · n new · d delete · p/l/v/i step · a all steps · o output · tab next · ? help · q quit"
+	case m.tab == tabMap:
+		return "s live/processed · ↑/↓ scroll · tab next · ? help · q quit"
 	case m.tab == tabLive:
 		return "←/→ pane · ↑/↓ select · space pause · c clear · tab next · ? help · q quit"
 	default:
@@ -264,28 +272,27 @@ func (m model) hints() string {
 
 const helpText = `tlsinv
 
-Servers   where you capture. A local server is a runs directory on this
-          machine, for example the lab's data/runs. Its runs are listed on
-          the right with the pipeline steps each one has gone through:
+Servers    where you capture, and their runs with the steps each went through:
+           process (pcaps -> fingerprints), label (which process, lab only),
+           verify (second JA4 implementation), integrity (all hosts seen).
 
-            process    pcaps -> fingerprints (Zeek + JA4)
-            label      which process made each handshake (lab runs)
-            verify     every JA4 recomputed by a second implementation
-            integrity  checksums intact, every expected host seen
+Inventory  hosts | their connections | detail. A host's connections start
+           with who calls it, then its own calls grouped by class.
+           r names a host, / filters, L re-reads every minute.
 
-Inventory what runs where: server -> host -> service. A service is one JA4
-          fingerprint until the resolver exists. Name hosts with r; the
-          names are kept in the config and shown everywhere.
+Live       the last minute from every recording run, seconds behind:
+           classes | connections | detail. space pauses.
 
-Live      handshakes seconds after they happen, from every run that is
-          recording: who talks to whom in the last minute, and a feed. It
-          reads the sensors' live Zeek every 5 seconds; it is for watching,
-          the evaluation still comes from the sealed pcaps.
+Map        who calls whom: internal hosts as fan-ins, external destinations
+           by class. s switches between live and processed data.
 
-          In Inventory, L re-reads the processed data every minute; that
-          depends on the sensor's rotation interval (default 5 minutes).
+Classes    the opinion on what matters, most important first:
+           new > dependency > unknown-external > registry > code-hosting
+           > os-updates. "new" is a connection first seen in the last 24 h,
+           once there is older data. Rules and order are set under classify:
+           and priority: in the config.
 
-Any key closes this help.`
+←/→ or 1/2/3 move between panes, ↑/↓ select. Any key closes this help.`
 
 func fit(s string, height int) string {
 	lines := strings.Split(s, "\n")
