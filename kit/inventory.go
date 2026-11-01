@@ -152,10 +152,13 @@ func handshakeSource(s *Server) (string, error) {
 	if err != nil || len(ssl) == 0 {
 		return "", err
 	}
+	// One connection seen at two capture points of the same run, such as
+	// inside a host and on its bridge, is still one handshake.
 	src := `SELECT regexp_extract(run_path, '([^/]+)/derived/ssl.parquet$', 1) AS run, uid,
 			to_timestamp(ts) AS t, "id.orig_h" AS ip, "id.resp_h" AS dst, "id.resp_p" AS port,
 			server_name AS sni, ja4, ja4s, version AS tls, cipher
-		FROM read_parquet('*/derived/ssl.parquet', filename = 'run_path', union_by_name = true)`
+		FROM read_parquet('*/derived/ssl.parquet', filename = 'run_path', union_by_name = true)
+		QUALIFY row_number() OVER (PARTITION BY run_path, "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p" ORDER BY ts) = 1`
 	labelled, err := filepath.Glob(filepath.Join(s.Runs, "*", "derived", "labelled.parquet"))
 	if err != nil {
 		return "", err
