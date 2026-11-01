@@ -137,10 +137,17 @@ func (v inventoryView) key(m model, key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		ip, ja4 := cur.host.IP, cur.service.JA4
-		return m, func() tea.Msg {
+		cmds := []tea.Cmd{func() tea.Msg {
 			rows, err := kit.Handshakes(s, ip, ja4)
 			return handshakesMsg{rows, err}
+		}}
+		if cur.kind == rowHost {
+			cmds = append(cmds, func() tea.Msg {
+				t, err := kit.HostTalks(s, ip)
+				return talksMsg{t, err}
+			})
 		}
+		return m, tea.Batch(cmds...)
 	case "/":
 		m.inventory.filtering = true
 	case "r":

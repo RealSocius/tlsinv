@@ -8,10 +8,17 @@ import (
 )
 
 type detailsView struct {
-	of     row
-	rows   []kit.Handshake
-	err    error
-	scroll int
+	of       row
+	rows     []kit.Handshake
+	err      error
+	talks    *kit.Talks
+	talksErr error
+	scroll   int
+}
+
+type talksMsg struct {
+	talks kit.Talks
+	err   error
 }
 
 type handshakesMsg struct {
@@ -52,7 +59,8 @@ func (d detailsView) view(width, height int) string {
 			s.Client.Protocol, s.Client, s.Client.SNI, s.Client.CipherHash)) + "\n")
 		b.WriteString(fmt.Sprintf("seen         %d handshakes · first %s · last %s (UTC)\n", s.Handshakes, s.First.Format("2006-01-02 15:04"), s.Last.Format("2006-01-02 15:04")))
 	} else {
-		b.WriteString(styDim.Render(fmt.Sprintf("%d services", len(d.of.host.Services))) + "\n")
+		b.WriteString(styDim.Render(count(len(d.of.host.Services), "service")) + "\n")
+		b.WriteString(d.talksView(width))
 	}
 	b.WriteString("\n")
 	switch {
@@ -72,5 +80,48 @@ func (d detailsView) view(width, height int) string {
 	if len(d.rows) == 500 {
 		b.WriteString(styDim.Render("showing the newest 500"))
 	}
+	return b.String()
+}
+
+func (d detailsView) talksView(width int) string {
+	switch {
+	case d.talksErr != nil:
+		return styFail.Render(d.talksErr.Error()) + "\n"
+	case d.talks == nil:
+		return styDim.Render("loading connections …") + "\n"
+	}
+	var b strings.Builder
+	section := func(title, arrow string, peers []kit.Peer, showProcess bool) {
+		b.WriteString("\n" + styHeading.Render(title) + "\n")
+		if len(peers) == 0 {
+			b.WriteString(styDim.Render("  none seen") + "\n")
+			return
+		}
+		for _, internal := range []bool{true, false} {
+			for _, p := range peers {
+				if p.Internal != internal {
+					continue
+				}
+				who := p.Name
+				if p.Name != p.IP {
+					who += " " + styDim.Render("("+p.IP+")")
+				}
+				if !p.Internal {
+					who = p.SNI
+					if who == "" {
+						who = p.IP
+					}
+					who = styDim.Render(who + " (external)")
+				}
+				detail := styDim.Render("server " + p.Server)
+				if showProcess && p.Process != "" {
+					detail = styOK.Render(kit.DescribeProcess(p.Process)) + "  " + detail
+				}
+				b.WriteString(truncate(fmt.Sprintf("  %s %s  %s  %s", arrow, padRight(who, 44), detail, styDim.Render(fmt.Sprintf("%d×", p.Handshakes))), width) + "\n")
+			}
+		}
+	}
+	section("Calls", "→", d.talks.Calls, true)
+	section("Called by", "←", d.talks.CalledBy, true)
 	return b.String()
 }

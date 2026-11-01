@@ -102,6 +102,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.details.rows, m.details.err = msg.rows, msg.err
 		}
 		return m, nil
+	case talksMsg:
+		if m.details != nil {
+			m.details.talks, m.details.talksErr = &msg.talks, msg.err
+		}
+		return m, nil
 	case liveTickMsg:
 		if !m.inventory.live || msg.gen != m.inventory.liveGen {
 			return m, nil
