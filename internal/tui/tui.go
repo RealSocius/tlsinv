@@ -19,9 +19,10 @@ type tab int
 const (
 	tabServers tab = iota
 	tabInventory
+	tabLive
 )
 
-var tabNames = []string{"Servers", "Inventory"}
+var tabNames = []string{"Servers", "Inventory", "Live"}
 
 type model struct {
 	cfg           *kit.Config
@@ -29,6 +30,7 @@ type model struct {
 	tab           tab
 	servers       serversView
 	inventory     inventoryView
+	live          liveView
 	details       *detailsView
 	form          *serverForm
 	rename        *renameForm
@@ -49,7 +51,7 @@ func Run() error {
 	}
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
-	m := model{cfg: cfg, sp: sp, inventory: newInventoryView()}
+	m := model{cfg: cfg, sp: sp, inventory: newInventoryView(), live: newLiveView()}
 	if len(cfg.Servers) == 0 {
 		m.status = "no servers yet: press n to add one (config: " + cfg.Path() + ")"
 	}
@@ -58,7 +60,7 @@ func Run() error {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.sp.Tick, m.loadRuns(), m.loadInventory())
+	return tea.Batch(m.sp.Tick, m.loadRuns(), m.loadInventory(), m.pollLive(), liveTickCmd(m.live.gen))
 }
 
 type doneMsg struct {
@@ -112,6 +114,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Batch(m.loadInventory(), liveTick(msg.gen))
+	case liveFeedTickMsg:
+		if msg.gen != m.live.gen {
+			return m, nil
+		}
+		if m.live.paused {
+			return m, liveTickCmd(msg.gen)
+		}
+		return m, tea.Batch(m.pollLive(), liveTickCmd(msg.gen))
+	case livePollMsg:
+		if msg.gen == m.live.gen {
+			m.live.add(msg)
+		}
+		return m, nil
 	case tea.KeyPressMsg:
 		return m.key(msg)
 	}
@@ -165,8 +180,11 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.tab = (m.tab + tab(len(tabNames)) - 1) % tab(len(tabNames))
 		return m, nil
 	}
-	if m.tab == tabServers {
+	switch m.tab {
+	case tabServers:
 		return m.servers.key(m, msg.String())
+	case tabLive:
+		return m.live.key(m, msg.String())
 	}
 	return m.inventory.key(m, msg.String())
 }
@@ -199,6 +217,8 @@ func (m model) View() tea.View {
 		body = m.details.view(m.width, bodyHeight)
 	case m.tab == tabServers:
 		body = m.servers.view(m, m.width, bodyHeight)
+	case m.tab == tabLive:
+		body = m.live.render(m.width, bodyHeight)
 	default:
 		body = m.inventory.render(m.cfg.Servers, m.width, bodyHeight)
 	}
@@ -253,9 +273,11 @@ func (m model) hints() string {
 	case m.details != nil:
 		return "↑/↓ scroll · esc back"
 	case m.tab == tabServers:
-		return "↑/↓ server · ←/→ pane · n new · d delete · p/l/v/i step · a all steps · o output · tab inventory · ? help · q quit"
+		return "↑/↓ server · ←/→ pane · n new · d delete · p/l/v/i step · a all steps · o output · tab next · ? help · q quit"
+	case m.tab == tabLive:
+		return "space pause · c clear · tab next · ? help · q quit"
 	default:
-		return "↑/↓ move · enter open · space fold · / filter · r name host · L live · R reload · tab servers · ? help · q quit"
+		return "↑/↓ move · enter open · space fold · / filter · r name host · L re-read every minute · R reload · tab next · ? help · q quit"
 	}
 }
 
@@ -274,7 +296,12 @@ Inventory what runs where: server -> host -> service. A service is one JA4
           fingerprint until the resolver exists. Name hosts with r; the
           names are kept in the config and shown everywhere.
 
-Live      L re-reads the inventory every minute. How fresh the data is
+Live      handshakes seconds after they happen, from every run that is
+          recording: who talks to whom in the last minute, and a feed. It
+          reads the sensors' live Zeek every 5 seconds; it is for watching,
+          the evaluation still comes from the sealed pcaps.
+
+          In Inventory, L re-reads the processed data every minute; that
           depends on the sensor's rotation interval (default 5 minutes).
 
 Any key closes this help.`

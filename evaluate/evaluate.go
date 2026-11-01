@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -64,17 +63,20 @@ func Verify(r run.Run, out io.Writer) error {
 	if err := os.MkdirAll(r.Path("derived", "reference"), 0o755); err != nil {
 		return err
 	}
-	derived, err := filepath.Glob(r.Path("derived", "ssl", "*.json"))
+	pcaps, err := r.Pcaps()
 	if err != nil {
 		return err
 	}
-	for _, d := range derived {
-		name := strings.TrimSuffix(filepath.Base(d), ".json")
+	for _, pcap := range pcaps {
+		name := run.DerivedName(pcap)
+		if _, err := os.Stat(r.Path("derived", "ssl", name+".json")); err != nil {
+			continue
+		}
 		target := r.Path("derived", "reference", name+".json")
 		if _, err := os.Stat(target); err == nil {
 			continue
 		}
-		if err := reference(r, name, target); err != nil {
+		if err := reference(r.Path(pcap), name, target); err != nil {
 			return err
 		}
 	}
@@ -136,11 +138,7 @@ func Check(r run.Run, expected []string, out io.Writer) error {
 	return nil
 }
 
-func reference(r run.Run, name, out string) error {
-	pcap := r.Path("raw", name+".pcap")
-	if _, err := os.Stat(pcap); err != nil {
-		pcap = r.Path("raw", "pcap", name+".pcap")
-	}
+func reference(pcap, name, out string) error {
 	output, err := sh.Out("", nil, "docker", "run", "--rm", "-v", pcap+":/in.pcap:ro", docker.VerifyImage, "/in.pcap", "-J", "--ja4")
 	if err != nil {
 		return err

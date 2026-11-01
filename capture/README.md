@@ -1,7 +1,11 @@
 # Capture
 
-`tlsinv capture start <interface>` runs tcpdump in a container and records
-every TCP/443 packet, full frames, into hourly pcaps of a new site run.
+`tlsinv capture start <interface>` runs the sensor container. tcpdump records
+every TCP/443 packet, full frames, into pcaps rotated every `--rotate`
+(default 5 minutes); those are the evidence. Zeek runs live on the same
+interface and writes `live/ssl.log` within seconds, for the TUI's Live tab;
+that log is never sealed. Without `--into` the sensor opens its own site run;
+with `--into <run> --as <name>` it records into an open shared run.
 
 | Mode | Interface | Sees |
 |---|---|---|

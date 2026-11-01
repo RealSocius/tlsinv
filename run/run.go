@@ -117,7 +117,7 @@ func (r Run) Path(elem ...string) string {
 // Pcaps lists raw captures relative to the run directory, oldest first.
 func (r Run) Pcaps() ([]string, error) {
 	var pcaps []string
-	for _, pattern := range []string{"raw/*.pcap", "raw/pcap/*.pcap"} {
+	for _, pattern := range []string{"raw/*.pcap", "raw/pcap/*.pcap", "raw/pcap/*/*.pcap"} {
 		matches, err := filepath.Glob(r.Path(pattern))
 		if err != nil {
 			return nil, err
@@ -131,12 +131,11 @@ func (r Run) Pcaps() ([]string, error) {
 	return pcaps, nil
 }
 
-// Import makes a sealed run from files recorded elsewhere, such as by a lab
-// that captures on its own machines. meta is the recorder's description of the
-// recording; Import adds the run id, the profile and the tlsinv build. The run
-// id is the recording's start, taken from meta's "started" (RFC 3339).
-func Import(profile, metaPath string, files []string) (Run, error) {
-	var meta map[string]any
+// Open starts a run that sensors record into and Seal closes. meta is the
+// recorder's description; Open adds the run id, the profile, the start and
+// the tlsinv build.
+func Open(profile, metaPath string) (Run, error) {
+	meta := map[string]any{}
 	data, err := os.ReadFile(metaPath)
 	if err != nil {
 		return Run{}, err
@@ -148,30 +147,62 @@ func Import(profile, metaPath string, files []string) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	started, err := time.Parse(time.RFC3339, fmt.Sprint(meta["started"]))
-	if err != nil {
-		return Run{}, fmt.Errorf("%s: \"started\" must be an RFC 3339 time: %w", metaPath, err)
-	}
-	r, err := newAt(profile, started)
+	r, err := New(profile)
 	if err != nil {
 		return r, err
 	}
-	meta["id"], meta["profile"], meta["tlsinv"] = r.ID(), profile, code
+	meta["id"], meta["profile"], meta["started"], meta["tlsinv"] = r.ID(), profile, time.Now().UTC().Format(time.RFC3339), code
 	if err := r.WriteMeta(meta); err != nil {
 		return r, err
 	}
-	sealed := []string{MetaFile}
-	for _, file := range files {
-		name := "raw/" + filepath.Base(file)
-		if _, err := os.Stat(r.Path(name)); err == nil {
-			return r, fmt.Errorf("two files named %s", filepath.Base(file))
+	return r, r.MarkRecording()
+}
+
+// SealAll seals meta.json and everything under raw/ and ends recording.
+func (r Run) SealAll() error {
+	files := []string{MetaFile}
+	err := filepath.WalkDir(r.Path("raw"), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
-		if err := copyFile(file, r.Path(name)); err != nil {
-			return r, err
-		}
-		sealed = append(sealed, name)
+		rel, err := filepath.Rel(r.Dir, path)
+		files = append(files, rel)
+		return err
+	})
+	if err != nil {
+		return err
 	}
-	return r, r.Seal(sealed...)
+	if err := r.Seal(files...); err != nil {
+		return err
+	}
+	return r.EndRecording()
+}
+
+// While a run is recording, the newest pcap of each sensor is still being
+// written and must not be processed or sealed.
+const recordingMarker = "RECORDING"
+
+func (r Run) MarkRecording() error { return os.WriteFile(r.Path(recordingMarker), nil, 0o644) }
+
+func (r Run) EndRecording() error {
+	err := os.Remove(r.Path(recordingMarker))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (r Run) Recording() bool {
+	_, err := os.Stat(r.Path(recordingMarker))
+	return err == nil
+}
+
+// DerivedName names what is derived from a pcap: raw/go-24.pcap is go-24,
+// raw/pcap/<hour>.pcap is <hour>, raw/pcap/<sensor>/<hour>.pcap is
+// <sensor>_<hour>.
+func DerivedName(pcap string) string {
+	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(pcap, "raw/"), "pcap/"), ".pcap")
+	return strings.ReplaceAll(name, "/", "_")
 }
 
 func (r Run) WriteMeta(meta any) error {
@@ -310,21 +341,4 @@ func sha256File(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func copyFile(from, to string) error {
-	src, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	dst, err := os.Create(to)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		dst.Close()
-		return err
-	}
-	return dst.Close()
 }

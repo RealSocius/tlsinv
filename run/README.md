@@ -9,12 +9,16 @@ runs/20261015T223818Z-lab/
   raw/           the recording: pcaps, oracle output
   SHA256SUMS     over meta.json and raw/
   derived/       everything computed; delete it and rebuild with tlsinv process
+  live/          the sensors' live Zeek logs: for watching, never sealed
+  RECORDING      present while sensors still write; the newest pcap of each
+                 sensor is then skipped by processing and sealing
 ```
 
 - A run is never overwritten. A new recording always gets a new directory.
 - `meta.json` and `raw/` are read-only once sealed. A site run seals each pcap
   when the sensor has moved on to the next one.
-- `tlsinv import <profile> <meta.json> <file>...` seals a recording made
-  elsewhere, for example by a lab that captures on its own machines.
+- `tlsinv run open <profile> <meta.json>` opens a run that several sensors
+  record into (`tlsinv capture start <if> --into <run> --as <name>`), and
+  `tlsinv run seal <run>` closes it. A lab with twelve machines is one run.
 - The binary refuses to record without a VCS stamp, so every run names the
   exact code that produced it.

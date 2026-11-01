@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"strconv"
@@ -21,11 +22,12 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
 
   tlsinv                                the terminal UI: servers and inventory
   tlsinv build                          build the sensor and verify images
-  tlsinv capture start <interface>      start the sensor, open a site run
+  tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>]
+                                        start the sensor: pcaps plus live Zeek
   tlsinv capture stop | status
   tlsinv oracle                         print one JSON line per connection (root)
-  tlsinv import <profile> <meta.json> <file>...
-                                        seal files recorded elsewhere as a run
+  tlsinv run open <profile> <meta.json> open a run several sensors record into
+  tlsinv run seal <run>                 seal it once recording is done
   tlsinv runs                           list runs
   tlsinv process <run>                  pcaps -> derived/ssl.parquet
   tlsinv label <run>                    join handshakes with oracle records
@@ -66,15 +68,8 @@ func dispatch(args []string) error {
 		return captureCmd(args[1:])
 	case "oracle":
 		return groundtruth.Oracle(os.Stdout)
-	case "import":
-		if len(args) < 4 {
-			return fmt.Errorf("usage: tlsinv import <profile> <meta.json> <file>...")
-		}
-		r, err := run.Import(args[1], args[2], args[3:])
-		if err == nil {
-			fmt.Println("run", r.Dir)
-		}
-		return err
+	case "run":
+		return runCmd(args[1:])
 	case "runs":
 		return listRuns()
 	case "inventory":
@@ -108,10 +103,17 @@ func captureCmd(args []string) error {
 	}
 	switch args[0] {
 	case "start":
+		fs := flag.NewFlagSet("capture start", flag.ContinueOnError)
+		rotate := fs.Duration("rotate", capture.DefaultRotate, "close a pcap every interval")
+		into := fs.String("into", "", "record into this open run")
+		as := fs.String("as", "", "sensor name inside the run")
 		if len(args) < 2 {
-			return fmt.Errorf("usage: tlsinv capture start <interface>")
+			return fmt.Errorf("usage: tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>]")
 		}
-		r, err := capture.Start(args[1])
+		if err := fs.Parse(args[2:]); err != nil {
+			return err
+		}
+		r, err := capture.Start(args[1], capture.Options{Into: *into, As: *as, Rotate: *rotate})
 		if err == nil {
 			fmt.Println("run", r.Dir)
 		}
@@ -182,4 +184,27 @@ func inventory() error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(all)
+}
+
+func runCmd(args []string) error {
+	switch {
+	case len(args) == 3 && args[0] == "open":
+		r, err := run.Open(args[1], args[2])
+		if err == nil {
+			fmt.Println("run", r.Dir)
+		}
+		return err
+	case len(args) == 2 && args[0] == "seal":
+		r, err := run.Resolve(args[1])
+		if err != nil {
+			return err
+		}
+		if err := r.SealAll(); err != nil {
+			return err
+		}
+		fmt.Println("sealed", r.Dir)
+		return nil
+	default:
+		return fmt.Errorf("usage: tlsinv run open <profile> <meta.json> | tlsinv run seal <run>")
+	}
 }

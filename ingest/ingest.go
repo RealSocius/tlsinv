@@ -30,9 +30,8 @@ func Process(r run.Run, out io.Writer) error {
 	if len(pcaps) == 0 {
 		return fmt.Errorf("%s: no pcaps", r.Dir)
 	}
-	// The newest pcap of a running site capture is still being written.
-	if r.Profile() == "site" && docker.Running(docker.Sensor) {
-		pcaps = pcaps[:len(pcaps)-1]
+	if r.Recording() {
+		pcaps = completed(pcaps)
 	}
 	if err := r.Seal(pcaps...); err != nil {
 		return err
@@ -44,7 +43,7 @@ func Process(r run.Run, out io.Writer) error {
 		return err
 	}
 	for _, pcap := range pcaps {
-		target := r.Path("derived", "ssl", strings.TrimSuffix(filepath.Base(pcap), ".pcap")+".json")
+		target := r.Path("derived", "ssl", run.DerivedName(pcap)+".json")
 		if _, err := os.Stat(target); err == nil {
 			continue
 		}
@@ -149,4 +148,22 @@ func zeek(dir, pcap, out string, progress io.Writer) error {
 		return err
 	}
 	return os.Rename(out+".tmp", out)
+}
+
+// completed drops the newest pcap of each sensor directory: while a run is
+// recording, that one is still being written.
+func completed(pcaps []string) []string {
+	newest := map[string]string{}
+	for _, p := range pcaps {
+		if dir := filepath.Dir(p); p > newest[dir] {
+			newest[dir] = p
+		}
+	}
+	var done []string
+	for _, p := range pcaps {
+		if newest[filepath.Dir(p)] != p {
+			done = append(done, p)
+		}
+	}
+	return done
 }
