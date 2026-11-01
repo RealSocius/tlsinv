@@ -18,41 +18,44 @@ application on top of it. Many programs share one library and therefore one
 fingerprint. A tool that answers "this host runs X" hides that ambiguity; this
 one measures it and reports it as a probability whose calibration is verifiable.
 
-## Two profiles
+## How it fits together
 
-| Profile | What it is |
-|---|---|
-| `lab` | A reference environment that provisions its own hosts, drives its own traffic and knows its own ground truth completely. Start here. It reaches public HTTPS endpoints to produce handshakes, so it needs outbound network. |
-| `site` | Pointed at an existing network and an existing source of truth. |
+```
+capture  ──pcaps──▶  ingest  ──ssl.parquet──▶  evaluate  ──▶  resolve (planned)
+                                   ▲
+ground-truth (optional oracle) ────┘           run: the on-disk format all steps share
+```
 
-## Two capture modes
-
-| Mode | Where the sensor runs | When |
+| Step | Directory | What it does |
 |---|---|---|
-| `host` | On the observed machine | No bridge or SPAN access, or a switched segment that will not show you other hosts' traffic |
-| `bridge` | On a bridge carrying the traffic of many hosts | A hypervisor bridge, a mirror port |
+| Capture | [`capture/`](capture/README.md) | Records hourly pcaps of TLS traffic, on a host or on a bridge |
+| Ground truth | [`ground-truth/`](ground-truth/README.md) | Optional oracle: which process opened which connection |
+| Ingest | [`ingest/`](ingest/README.md) | Zeek and the JA4 plugin turn pcaps into `derived/ssl.parquet` |
+| Evaluate | [`evaluate/`](evaluate/README.md) | Labels, an independent JA4 recomputation, integrity checks |
+| Runs | [`run/`](run/README.md) | One sealed directory per recording; never overwritten |
+| Resolve | planned | Calibrated mapping from observation to software stack |
 
-The fingerprint is identical either way: JA4 is derived from the ClientHello and
-does not depend on where you stand.
+## Install
+
+Needs Go, Docker, DuckDB and, for the oracle only, bpftrace.
+
+```sh
+go build -o bin/tlsinv ./cmd/tlsinv          # stamps the commit into the binary
+GOOS=linux GOARCH=amd64 go build -o bin/tlsinv-linux-amd64 ./cmd/tlsinv
+bin/tlsinv build                             # sensor and verify images
+```
 
 ## Quickstart
 
 ```sh
-docker build -t tlsinv-sensor sensor/
-TLSINV_IFACE=eth0 sensor/run.sh            # prints runs/<UTC start>-site
-# produce some traffic, then:
-ingest/process.sh runs/<run>                # pcaps -> derived/ssl.parquet
-evaluate/verify_ja4.sh runs/<run>           # recompute every JA4 independently
-evaluate/integrity.sh runs/<run> <host ip>  # did every expected host yield JA4?
+tlsinv capture start eth0      # prints runs/<UTC start>-site
+# ... traffic flows ...
+tlsinv capture stop
+tlsinv process <run>           # a unique id prefix is enough
+tlsinv verify <run>
+tlsinv check <run> 10.0.0.5    # expected hosts
+tlsinv runs
 ```
-
-## Runs
-
-Every capture is a run: `runs/<UTC start>-<profile>/` with `meta.json` (code
-commit, versions, configuration), the raw captures under `raw/`, and
-`SHA256SUMS` over both. A run is never overwritten; `raw/` is made read-only as
-soon as a file is complete. Everything under `derived/` is rebuilt from `raw/`
-on demand.
 
 ## Licensing of JA4+
 
