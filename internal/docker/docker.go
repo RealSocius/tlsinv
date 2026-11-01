@@ -2,7 +2,9 @@
 package docker
 
 import (
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/RealSocius/tlsinv"
@@ -21,8 +23,9 @@ var dockerfiles = map[string]string{
 }
 
 // Build builds an image from the Dockerfile embedded in the binary, so a host
-// with nothing but the binary can build it.
-func Build(image string) error {
+// with nothing but the binary can build it. Docker's build log goes to
+// progress: the first sensor build compiles the JA4 plugin and takes minutes.
+func Build(image string, progress io.Writer) error {
 	dockerfile, err := tlsinv.Files.ReadFile(dockerfiles[image])
 	if err != nil {
 		return err
@@ -35,8 +38,10 @@ func Build(image string) error {
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), dockerfile, 0o644); err != nil {
 		return err
 	}
-	_, err = sh.Out(dir, nil, "docker", "build", "-q", "-t", image, ".")
-	return err
+	cmd := exec.Command("docker", "build", "--progress", "plain", "-t", image, ".")
+	cmd.Dir = dir
+	cmd.Stdout, cmd.Stderr = progress, progress
+	return cmd.Run()
 }
 
 func ImageID(image string) (string, error) {

@@ -129,7 +129,7 @@ func zeek(dir, pcap, out string) error {
 	ssl, sslErr := os.ReadFile(filepath.Join(work, "ssl.log"))
 	if os.IsNotExist(sslErr) {
 		// Connections without a TLS handshake are legitimate in a single file;
-		// across a whole run they are the checksum failure, which 'tlsinv check'
+		// across a whole run they are the checksum failure, which 'tlsinv integrity'
 		// catches per host.
 		if _, err := os.Stat(filepath.Join(work, "conn.log")); err == nil {
 			remarks = append(remarks, pcap+": connections but no TLS handshake")

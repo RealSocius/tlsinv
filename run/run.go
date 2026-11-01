@@ -40,6 +40,14 @@ func Root() string {
 	return "runs"
 }
 
+func AbsRoot() string {
+	dir, err := filepath.Abs(Root())
+	if err != nil {
+		return Root()
+	}
+	return dir
+}
+
 func New(profile string) (Run, error) { return newAt(profile, time.Now()) }
 
 func newAt(profile string, start time.Time) (Run, error) {
@@ -53,10 +61,20 @@ func newAt(profile string, start time.Time) (Run, error) {
 	return Run{dir}, os.MkdirAll(filepath.Join(dir, "raw"), 0o755)
 }
 
-// Resolve accepts a run directory or a unique prefix of a run id.
+// Resolve accepts a run directory, a unique prefix of a run id, or "latest".
 func Resolve(arg string) (Run, error) {
 	if arg == "" {
 		return Run{}, errors.New("a run id or directory is required")
+	}
+	if arg == "latest" {
+		runs, err := List()
+		if err != nil {
+			return Run{}, err
+		}
+		if len(runs) == 0 {
+			return Run{}, fmt.Errorf("no runs in %s (set TLSINV_RUNS to the runs directory)", AbsRoot())
+		}
+		return runs[len(runs)-1], nil
 	}
 	if info, err := os.Stat(arg); err == nil && info.IsDir() {
 		dir, err := filepath.Abs(arg)
@@ -65,7 +83,7 @@ func Resolve(arg string) (Run, error) {
 	matches, _ := filepath.Glob(filepath.Join(Root(), arg+"*"))
 	switch len(matches) {
 	case 0:
-		return Run{}, fmt.Errorf("no run matches %q in %s", arg, Root())
+		return Run{}, fmt.Errorf("no run matches %q in %s (set TLSINV_RUNS to the runs directory)", arg, AbsRoot())
 	case 1:
 		dir, err := filepath.Abs(matches[0])
 		return Run{dir}, err

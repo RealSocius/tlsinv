@@ -53,7 +53,7 @@ tlsinv capture start eth0      # prints runs/<UTC start>-site
 tlsinv capture stop
 tlsinv process <run>           # a unique id prefix is enough
 tlsinv verify <run>
-tlsinv check <run> 10.0.0.5    # expected hosts
+tlsinv integrity <run> 10.0.0.5    # expected hosts
 tlsinv runs
 ```
 

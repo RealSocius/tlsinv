@@ -26,10 +26,10 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv process <run>                  pcaps -> derived/ssl.parquet
   tlsinv label <run>                    join handshakes with oracle records
   tlsinv verify <run>                   recompute every JA4 independently
-  tlsinv check <run> [host ip...]       checksums, hosts without JA4, gaps
+  tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
 
-<run> is a run directory or a unique prefix of its id. Runs live in
-$TLSINV_RUNS, default ./runs.
+<run> is a run directory, a unique prefix of its id, or "latest". Runs live
+in $TLSINV_RUNS, default ./runs.
 `
 
 func main() {
@@ -40,14 +40,15 @@ func main() {
 }
 
 func dispatch(args []string) error {
-	if len(args) == 0 {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Print(usage)
 		return nil
 	}
 	switch args[0] {
 	case "build":
 		for _, image := range []string{docker.SensorImage, docker.VerifyImage} {
-			if err := docker.Build(image); err != nil {
+			fmt.Fprintln(os.Stderr, "building", image)
+			if err := docker.Build(image, os.Stderr); err != nil {
 				return err
 			}
 			fmt.Println("built", image)
@@ -68,7 +69,7 @@ func dispatch(args []string) error {
 		return err
 	case "runs":
 		return listRuns()
-	case "process", "label", "verify", "check":
+	case "process", "label", "verify", "integrity":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: tlsinv %s <run>", args[0])
 		}
@@ -121,6 +122,11 @@ func listRuns() error {
 	if err != nil {
 		return err
 	}
+	if len(runs) == 0 {
+		fmt.Printf("no runs in %s (set TLSINV_RUNS to the runs directory)\n", run.AbsRoot())
+		return nil
+	}
+	fmt.Println("runs in", run.AbsRoot())
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "RUN\tPROFILE\tPCAPS\tPROCESSED\tDIRTY")
 	for _, r := range runs {

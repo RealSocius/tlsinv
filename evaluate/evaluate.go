@@ -58,7 +58,7 @@ func Verify(r run.Run) error {
 	if err := r.RequireDerived(); err != nil {
 		return err
 	}
-	if err := docker.Build(docker.VerifyImage); err != nil {
+	if err := docker.Build(docker.VerifyImage, io.Discard); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(r.Path("derived", "reference"), 0o755); err != nil {
@@ -189,7 +189,7 @@ func labMachines(r run.Run) ([]machine, error) {
 		return nil, err
 	}
 	if len(meta.Machines) == 0 {
-		return nil, errors.New("meta.json lists no machines")
+		return nil, errors.New("meta.json lists no machines: labels need oracle records and machine addresses, which only lab runs have")
 	}
 	return meta.Machines, nil
 }
