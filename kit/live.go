@@ -20,6 +20,7 @@ type LiveEvent struct {
 	Run      string      `json:"run"`
 	Sensor   string      `json:"sensor"`
 	From     string      `json:"from"`
+	FromPort int         `json:"from_port"`
 	FromName string      `json:"from_name"`
 	To       string      `json:"to"`
 	ToName   string      `json:"to_name"`
@@ -120,12 +121,13 @@ func (lr *LiveReader) read(path string) ([]LiveEvent, error) {
 		}
 		lr.offsets[path] += int64(len(line))
 		var rec struct {
-			TS   float64 `json:"ts"`
-			From string  `json:"id.orig_h"`
-			To   string  `json:"id.resp_h"`
-			Port int     `json:"id.resp_p"`
-			SNI  string  `json:"server_name"`
-			JA4  string  `json:"ja4"`
+			TS       float64 `json:"ts"`
+			From     string  `json:"id.orig_h"`
+			FromPort int     `json:"id.orig_p"`
+			To       string  `json:"id.resp_h"`
+			Port     int     `json:"id.resp_p"`
+			SNI      string  `json:"server_name"`
+			JA4      string  `json:"ja4"`
 		}
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
@@ -135,7 +137,7 @@ func (lr *LiveReader) read(path string) ([]LiveEvent, error) {
 		}
 		sec := int64(rec.TS)
 		events = append(events, LiveEvent{
-			Time: time.Unix(sec, int64((rec.TS-float64(sec))*1e9)).UTC(), From: rec.From, To: rec.To,
+			Time: time.Unix(sec, int64((rec.TS-float64(sec))*1e9)).UTC(), From: rec.From, FromPort: rec.FromPort, To: rec.To,
 			Port: rec.Port, SNI: rec.SNI, JA4: rec.JA4, Client: ParseJA4(rec.JA4),
 		})
 	}

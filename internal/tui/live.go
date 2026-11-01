@@ -19,6 +19,7 @@ const (
 
 type liveView struct {
 	readers map[string]*kit.LiveReader
+	seen    map[string]bool
 	events  []kit.LiveEvent
 	err     error
 	polled  time.Time
@@ -34,7 +35,9 @@ type livePollMsg struct {
 
 type liveFeedTickMsg struct{ gen int }
 
-func newLiveView() liveView { return liveView{readers: map[string]*kit.LiveReader{}} }
+func newLiveView() liveView {
+	return liveView{readers: map[string]*kit.LiveReader{}, seen: map[string]bool{}}
+}
 
 func (m model) pollLive() tea.Cmd {
 	gen := m.live.gen
@@ -71,12 +74,25 @@ func liveTickCmd(gen int) tea.Cmd {
 	return tea.Tick(livePoll, func(time.Time) tea.Msg { return liveFeedTickMsg{gen} })
 }
 
+// add keeps one event per connection: a connection between two hosts that
+// both run a sensor is seen by both.
 func (v *liveView) add(msg livePollMsg) {
 	v.err, v.polled = msg.err, time.Now()
-	v.events = append(v.events, msg.events...)
+	for _, e := range msg.events {
+		key := fmt.Sprintf("%s:%d>%s:%d", e.From, e.FromPort, e.To, e.Port)
+		if v.seen[key] {
+			continue
+		}
+		v.seen[key] = true
+		v.events = append(v.events, e)
+	}
 	sort.Slice(v.events, func(i, j int) bool { return v.events[i].Time.Before(v.events[j].Time) })
 	if len(v.events) > liveKeep {
 		v.events = v.events[len(v.events)-liveKeep:]
+		v.seen = map[string]bool{}
+		for _, e := range v.events {
+			v.seen[fmt.Sprintf("%s:%d>%s:%d", e.From, e.FromPort, e.To, e.Port)] = true
+		}
 	}
 }
 
@@ -85,7 +101,7 @@ func (v liveView) key(m model, key string) (tea.Model, tea.Cmd) {
 	case "space", " ":
 		m.live.paused = !m.live.paused
 	case "c":
-		m.live.events = nil
+		m.live.events, m.live.seen = nil, map[string]bool{}
 	}
 	return m, nil
 }
