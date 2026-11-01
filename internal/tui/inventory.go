@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -10,51 +11,46 @@ import (
 	"github.com/RealSocius/tlsinv/kit"
 )
 
-type rowKind int
-
-const (
-	rowServer rowKind = iota
-	rowHost
-	rowService
-)
-
-type row struct {
-	kind    rowKind
-	server  string
-	host    kit.Host
-	service kit.Service
-}
-
 type inventoryView struct {
-	hosts     map[string][]kit.Host
+	edges     map[string][]kit.Edge
 	errs      map[string]error
-	open      map[string]bool
-	sel       int
+	focus     int
+	host      int
+	item      int
 	filter    string
 	filtering bool
 	live      bool
 	liveGen   int
 	loadedAt  time.Time
+	recent    []kit.Handshake
+	recentFor string
+	recentErr error
 }
 
 type inventoryMsg struct {
-	hosts map[string][]kit.Host
+	edges map[string][]kit.Edge
 	errs  map[string]error
+}
+
+type handshakesMsg struct {
+	key  string
+	rows []kit.Handshake
+	err  error
 }
 
 type liveTickMsg struct{ gen int }
 
 func newInventoryView() inventoryView {
-	return inventoryView{hosts: map[string][]kit.Host{}, errs: map[string]error{}, open: map[string]bool{}}
+	return inventoryView{edges: map[string][]kit.Edge{}, errs: map[string]error{}}
 }
 
 func (m model) loadInventory() tea.Cmd {
-	servers := append([]kit.Server(nil), m.cfg.Servers...)
+	cfg := m.cfg
+	servers := append([]kit.Server(nil), cfg.Servers...)
 	return func() tea.Msg {
-		msg := inventoryMsg{hosts: map[string][]kit.Host{}, errs: map[string]error{}}
+		msg := inventoryMsg{edges: map[string][]kit.Edge{}, errs: map[string]error{}}
 		for i := range servers {
-			hosts, err := kit.Inventory(&servers[i])
-			msg.hosts[servers[i].Name], msg.errs[servers[i].Name] = hosts, err
+			msg.edges[servers[i].Name], msg.errs[servers[i].Name] = kit.Edges(cfg, &servers[i])
 		}
 		return msg
 	}
@@ -65,94 +61,112 @@ func liveTick(gen int) tea.Cmd {
 }
 
 func (v *inventoryView) load(msg inventoryMsg) {
-	v.hosts, v.errs, v.loadedAt = msg.hosts, msg.errs, time.Now()
-	for name := range msg.hosts {
-		if _, seen := v.open["s:"+name]; !seen {
-			v.open["s:"+name] = true
-		}
-	}
+	v.edges, v.errs, v.loadedAt = msg.edges, msg.errs, time.Now()
 }
 
-func (v inventoryView) rows(servers []kit.Server) []row {
-	var rows []row
+// invHost is one host of one server, with what it calls and what calls it.
+type invHost struct {
+	server, ip, name string
+	out, in          []kit.Edge
+}
+
+func (v inventoryView) hosts(servers []kit.Server) []invHost {
+	var list []invHost
 	needle := strings.ToLower(v.filter)
 	for _, s := range servers {
-		rows = append(rows, row{kind: rowServer, server: s.Name})
-		if !v.open["s:"+s.Name] {
-			continue
+		byIP := map[string]*invHost{}
+		get := func(ip, name string) *invHost {
+			if h, ok := byIP[ip]; ok {
+				return h
+			}
+			byIP[ip] = &invHost{server: s.Name, ip: ip, name: name}
+			return byIP[ip]
 		}
-		for _, h := range v.hosts[s.Name] {
-			services := h.Services
-			if needle != "" && !strings.Contains(strings.ToLower(h.Name+" "+h.IP), needle) {
-				services = nil
-				for _, svc := range h.Services {
-					if strings.Contains(strings.ToLower(svc.JA4+" "+strings.Join(svc.Labels, " ")), needle) {
-						services = append(services, svc)
-					}
-				}
-				if len(services) == 0 {
-					continue
-				}
+		for _, e := range v.edges[s.Name] {
+			get(e.From, e.FromName).out = append(get(e.From, e.FromName).out, e)
+			if e.Internal {
+				get(e.To, e.ToName).in = append(get(e.To, e.ToName).in, e)
 			}
-			rows = append(rows, row{kind: rowHost, server: s.Name, host: h})
-			if v.open["h:"+s.Name+"/"+h.IP] || needle != "" {
-				for _, svc := range services {
-					rows = append(rows, row{kind: rowService, server: s.Name, host: h, service: svc})
-				}
+		}
+		var hs []invHost
+		for _, h := range byIP {
+			if needle == "" || strings.Contains(strings.ToLower(h.name+" "+h.ip), needle) {
+				hs = append(hs, *h)
 			}
+		}
+		sort.Slice(hs, func(i, j int) bool { return hs[i].name < hs[j].name })
+		list = append(list, hs...)
+	}
+	return list
+}
+
+type itemKind int
+
+const (
+	itemHeading itemKind = iota
+	itemIn
+	itemOut
+)
+
+type invItem struct {
+	kind  itemKind
+	title string
+	edge  kit.Edge
+}
+
+// items is what the host does: who calls it first, then its own calls,
+// grouped by class in priority order.
+func (m model) items(h invHost) []invItem {
+	var items []invItem
+	if len(h.in) > 0 {
+		items = append(items, invItem{kind: itemHeading, title: "called by"})
+		for _, e := range h.in {
+			items = append(items, invItem{kind: itemIn, edge: e})
 		}
 	}
-	return rows
+	class := ""
+	for _, e := range h.out {
+		if e.ClassOf() != class {
+			class = e.ClassOf()
+			items = append(items, invItem{kind: itemHeading, title: class})
+		}
+		items = append(items, invItem{kind: itemOut, edge: e})
+	}
+	return items
 }
 
 func (v inventoryView) key(m model, key string) (tea.Model, tea.Cmd) {
-	rows := v.rows(m.cfg.Servers)
-	m.inventory.sel = max(0, min(m.inventory.sel, len(rows)-1))
-	var cur *row
-	if len(rows) > 0 {
-		cur = &rows[m.inventory.sel]
-	}
+	hosts := v.hosts(m.cfg.Servers)
 	switch key {
-	case "up", "k":
-		m.inventory.sel = max(0, m.inventory.sel-1)
-	case "down", "j":
-		m.inventory.sel = min(len(rows)-1, m.inventory.sel+1)
-	case "space", " ":
-		if cur != nil {
-			k := foldKey(*cur)
-			m.inventory.open[k] = !m.inventory.open[k]
+	case "left", "h", "esc":
+		m.inventory.focus = max(0, m.inventory.focus-1)
+		return m, nil
+	case "right", "l", "enter":
+		m.inventory.focus = min(2, m.inventory.focus+1)
+		return m, m.loadRecent()
+	case "1", "2", "3":
+		m.inventory.focus = int(key[0] - '1')
+		return m, m.loadRecent()
+	case "up", "k", "down", "j":
+		by := 1
+		if key == "up" || key == "k" {
+			by = -1
 		}
-	case "enter":
-		if cur == nil || cur.kind == rowServer {
-			if cur != nil {
-				m.inventory.open["s:"+cur.server] = !m.inventory.open["s:"+cur.server]
-			}
-			return m, nil
+		switch m.inventory.focus {
+		case 0:
+			m.inventory.host = max(0, min(len(hosts)-1, m.inventory.host+by))
+			m.inventory.item = 0
+			m.inventory.item = m.nextItem(0)
+		case 1:
+			m.inventory.item = m.nextItem(by)
 		}
-		d := newDetails(*cur)
-		m.details = &d
-		s, err := m.cfg.Server(cur.server)
-		if err != nil {
-			d.err = err
-			return m, nil
-		}
-		ip, ja4 := cur.host.IP, cur.service.JA4
-		cmds := []tea.Cmd{func() tea.Msg {
-			rows, err := kit.Handshakes(s, ip, ja4)
-			return handshakesMsg{rows, err}
-		}}
-		if cur.kind == rowHost {
-			cmds = append(cmds, func() tea.Msg {
-				t, err := kit.HostTalks(s, ip)
-				return talksMsg{t, err}
-			})
-		}
-		return m, tea.Batch(cmds...)
+		return m, m.loadRecent()
 	case "/":
 		m.inventory.filtering = true
 	case "r":
-		if cur != nil && cur.kind != rowServer {
-			f := newRenameForm(cur.server, cur.host.IP, cur.host.Name)
+		if len(hosts) > 0 {
+			h := hosts[min(m.inventory.host, len(hosts)-1)]
+			f := newRenameForm(h.server, h.ip, h.name)
 			m.rename = &f
 			return m, f.input.Focus()
 		}
@@ -160,10 +174,10 @@ func (v inventoryView) key(m model, key string) (tea.Model, tea.Cmd) {
 		m.inventory.live = !m.inventory.live
 		m.inventory.liveGen++
 		if m.inventory.live {
-			m.status, m.statusErr = "live: inventory re-read every minute", false
+			m.status, m.statusErr = "re-reading the processed runs every minute", false
 			return m, tea.Batch(m.loadInventory(), liveTick(m.inventory.liveGen))
 		}
-		m.status = "live off"
+		m.status = "re-reading off"
 	case "R":
 		return m, m.loadInventory()
 	}
@@ -186,20 +200,77 @@ func (v inventoryView) filterKey(m model, msg tea.KeyPressMsg) (tea.Model, tea.C
 			m.inventory.filter += t
 		}
 	}
-	m.inventory.sel = 0
+	m.inventory.host, m.inventory.item = 0, 0
 	return m, nil
 }
 
-func foldKey(r row) string {
-	if r.kind == rowServer {
-		return "s:" + r.server
+// nextItem moves the cursor by one connection, stepping over the group
+// headings, which cannot be selected.
+func (m model) nextItem(by int) int {
+	h, _, ok := m.selected()
+	if !ok {
+		return 0
 	}
-	return "h:" + r.server + "/" + r.host.IP
+	items := m.items(h)
+	i := m.inventory.item
+	for step := 0; step < len(items); step++ {
+		next := i + by
+		if by == 0 {
+			next, by = i, 1
+		}
+		if next < 0 || next >= len(items) {
+			return i
+		}
+		i = next
+		if items[i].kind != itemHeading {
+			return i
+		}
+	}
+	return i
 }
 
-func (v inventoryView) render(servers []kit.Server, width, height int) string {
-	rows := v.rows(servers)
-	var b strings.Builder
+// selected is the host and the connection under the cursor, if any.
+func (m model) selected() (invHost, *invItem, bool) {
+	hosts := m.inventory.hosts(m.cfg.Servers)
+	if len(hosts) == 0 {
+		return invHost{}, nil, false
+	}
+	h := hosts[min(m.inventory.host, len(hosts)-1)]
+	items := m.items(h)
+	if len(items) == 0 {
+		return h, nil, true
+	}
+	it := items[min(m.inventory.item, len(items)-1)]
+	return h, &it, true
+}
+
+func edgeKey(e kit.Edge) string { return e.Server + "|" + e.From + "|" + e.To + "|" + e.JA4 }
+
+// loadRecent fetches the handshakes behind the selected connection.
+func (m model) loadRecent() tea.Cmd {
+	_, it, ok := m.selected()
+	if !ok || it == nil || it.kind == itemHeading || edgeKey(it.edge) == m.inventory.recentFor {
+		return nil
+	}
+	s, err := m.cfg.Server(it.edge.Server)
+	if err != nil {
+		return nil
+	}
+	e := it.edge
+	return func() tea.Msg {
+		rows, err := kit.Handshakes(s, e.From, e.JA4)
+		var match []kit.Handshake
+		for _, r := range rows {
+			if r.Dst == e.To {
+				match = append(match, r)
+			}
+		}
+		return handshakesMsg{key: edgeKey(e), rows: match, err: err}
+	}
+}
+
+func (m model) renderInventory(width, height int) string {
+	v := m.inventory
 	head := styHeading.Render("INVENTORY")
 	if v.filter != "" || v.filtering {
 		head += "  filter: " + v.filter
@@ -210,69 +281,93 @@ func (v inventoryView) render(servers []kit.Server, width, height int) string {
 	if !v.loadedAt.IsZero() {
 		head += "  " + styDim.Render("read "+ago(v.loadedAt))
 	}
-	b.WriteString(head + "\n")
-	if len(servers) == 0 {
-		b.WriteString(styDim.Render("No servers yet. Add one on the Servers tab."))
-		return b.String()
-	}
-	start := max(0, v.sel-(height-3))
-	for i := start; i < len(rows) && i-start < height-1; i++ {
-		line := v.rowText(rows[i], width-2)
-		if i == v.sel {
-			line = stySelected.Render("▸ " + line)
-		} else {
-			line = "  " + line
+	for name, err := range v.errs {
+		if err != nil {
+			head += "  " + styFail.Render(name+": "+err.Error())
 		}
-		b.WriteString(line + "\n")
 	}
-	return b.String()
-}
+	if len(m.cfg.Servers) == 0 {
+		return head + "\n" + styDim.Render("No servers yet. Add one on the Servers tab.")
+	}
+	hosts := v.hosts(m.cfg.Servers)
+	if len(hosts) == 0 {
+		return head + "\n" + styDim.Render("No processed runs yet. On the Servers tab, select a run and press a.")
+	}
 
-func (v inventoryView) rowText(r row, width int) string {
-	switch r.kind {
-	case rowServer:
-		arrow := "▸"
-		if v.open["s:"+r.server] {
-			arrow = "▾"
+	hp := pane{title: "Hosts", sel: min(v.host, len(hosts)-1)}
+	for _, h := range hosts {
+		hp.rows = append(hp.rows, fmt.Sprintf("%s %s", padRight(h.name, 16), styDim.Render(fmt.Sprintf("↑%d ↓%d", len(h.out), len(h.in)))))
+	}
+	h := hosts[hp.sel]
+
+	items := m.items(h)
+	ip := pane{title: "Connections · " + h.name, sel: min(v.item, max(0, len(items)-1))}
+	for _, it := range items {
+		switch it.kind {
+		case itemHeading:
+			ip.rows = append(ip.rows, styHeading.Render(it.title))
+		case itemIn:
+			ip.rows = append(ip.rows, fmt.Sprintf("  ← %s %s %s", padRight(it.edge.FromName, 24),
+				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), styDim.Render(fmt.Sprintf("%d×", it.edge.Handshakes))))
+		default:
+			ip.rows = append(ip.rows, fmt.Sprintf("  → %s %s %s", padRight(it.edge.Target(), 24),
+				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), styDim.Render(fmt.Sprintf("%d×", it.edge.Handshakes))))
 		}
-		if err := v.errs[r.server]; err != nil {
-			return truncate(arrow+" "+r.server+"  "+styFail.Render(err.Error()), width)
-		}
-		services := 0
-		for _, h := range v.hosts[r.server] {
-			services += len(h.Services)
-		}
-		return truncate(fmt.Sprintf("%s %s  %s", arrow, styHeading.Render(r.server),
-			styDim.Render(count(len(v.hosts[r.server]), "host")+" · "+count(services, "service"))), width)
-	case rowHost:
-		arrow := "▸"
-		if v.open["h:"+r.server+"/"+r.host.IP] {
-			arrow = "▾"
-		}
-		name := r.host.Name
-		if name != r.host.IP {
-			name += " " + styDim.Render("("+r.host.IP+")")
-		}
-		total, last := 0, time.Time{}
-		for _, s := range r.host.Services {
-			total += s.Handshakes
-			if s.Last.After(last) {
-				last = s.Last
+	}
+
+	dp := pane{title: "Detail", sel: -1}
+	if len(items) > 0 {
+		it := items[ip.sel]
+		if it.kind == itemHeading {
+			dp.rows = []string{styHeading.Render(it.title), styDim.Render("select a connection below it")}
+		} else {
+			dp.rows = edgeDetail(it.edge)
+			dp.rows = append(dp.rows, "", styHeading.Render("recent handshakes"))
+			switch {
+			case v.recentFor != edgeKey(it.edge):
+				dp.rows = append(dp.rows, styDim.Render("loading …"))
+			case v.recentErr != nil:
+				dp.rows = append(dp.rows, styFail.Render(v.recentErr.Error()))
+			default:
+				for i, r := range v.recent {
+					if i == 10 {
+						break
+					}
+					dp.rows = append(dp.rows, fmt.Sprintf("%s  %s", r.Time.Format("01-02 15:04:05"), styDim.Render(r.Run)))
+				}
 			}
 		}
-		return truncate(fmt.Sprintf("  %s %s  %s", arrow, name,
-			styDim.Render(count(len(r.host.Services), "service")+" · "+count(total, "handshake")+" · seen "+ago(last))), width)
-	default:
-		who := styDim.Render("unknown process")
-		switch {
-		case len(r.service.Labels) > 1:
-			who = styWarn.Render("⚠ shared: " + strings.Join(r.service.Labels, " + "))
-		case len(r.service.Labels) == 1:
-			who = styOK.Render(kit.DescribeProcess(r.service.Labels[0]))
-		}
-		return truncate(fmt.Sprintf("      %s  %s  %s  %s", padRight(who, 30), padRight(styDim.Render(r.service.Client.String()), 44),
-			padRight("→ "+strings.Join(r.service.TalksTo, ", "), 46), styDim.Render(fmt.Sprintf("%d×", r.service.Handshakes))), width)
 	}
+	return head + "\n" + renderPanes([3]pane{hp, ip, dp}, v.focus, width, height-1)
+}
+
+func edgeDetail(e kit.Edge) []string {
+	scope := "external"
+	if e.Internal {
+		scope = "internal"
+	}
+	process := styDim.Render("unknown (only lab runs have an oracle)")
+	switch {
+	case len(e.Processes) > 1:
+		process = styWarn.Render(describeAll(e.Processes)) + styDim.Render(" · shared fingerprint")
+	case len(e.Processes) == 1:
+		process = styOK.Render(describeAll(e.Processes))
+	}
+	rows := []string{
+		styHeading.Render(e.FromName + " → " + e.Target()),
+		styDim.Render(scope + " · class " + e.Class),
+		"",
+		"process      " + process,
+		"address      " + e.To,
+		"server name  " + e.SNI,
+		"fingerprint  " + e.JA4,
+		styDim.Render("             " + e.Client.String()),
+		fmt.Sprintf("seen         %d× · %s – %s", e.Handshakes, e.First.Format("01-02 15:04"), e.Last.Format("01-02 15:04")),
+	}
+	if e.New {
+		rows = append(rows, styWarn.Render("new: first seen "+ago(e.First)))
+	}
+	return rows
 }
 
 func describeAll(labels []string) string {

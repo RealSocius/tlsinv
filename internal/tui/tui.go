@@ -31,7 +31,6 @@ type model struct {
 	servers       serversView
 	inventory     inventoryView
 	live          liveView
-	details       *detailsView
 	form          *serverForm
 	rename        *renameForm
 	help          bool
@@ -100,14 +99,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inventory.load(msg)
 		return m, nil
 	case handshakesMsg:
-		if m.details != nil {
-			m.details.rows, m.details.err = msg.rows, msg.err
-		}
-		return m, nil
-	case talksMsg:
-		if m.details != nil {
-			m.details.talks, m.details.talksErr = &msg.talks, msg.err
-		}
+		m.inventory.recent, m.inventory.recentFor, m.inventory.recentErr = msg.rows, msg.key, msg.err
 		return m, nil
 	case liveTickMsg:
 		if !m.inventory.live || msg.gen != m.inventory.liveGen {
@@ -153,13 +145,6 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case m.showOutput:
 		m.showOutput = false
-		return m, nil
-	case m.details != nil:
-		if msg.String() == "esc" || msg.String() == "q" {
-			m.details = nil
-		} else {
-			m.details.key(msg.String())
-		}
 		return m, nil
 	case m.tab == tabInventory && m.inventory.filtering:
 		return m.inventory.filterKey(m, msg)
@@ -213,14 +198,12 @@ func (m model) View() tea.View {
 		body = m.form.view()
 	case m.rename != nil:
 		body = m.rename.view()
-	case m.details != nil:
-		body = m.details.view(m.width, bodyHeight)
 	case m.tab == tabServers:
 		body = m.servers.view(m, m.width, bodyHeight)
 	case m.tab == tabLive:
 		body = m.renderLive(m.width, bodyHeight)
 	default:
-		body = m.inventory.render(m.cfg.Servers, m.width, bodyHeight)
+		body = m.renderInventory(m.width, bodyHeight)
 	}
 	b.WriteString(fit(body, bodyHeight) + "\n")
 	b.WriteString(m.statusLine() + "\n")
@@ -270,14 +253,12 @@ func (m model) hints() string {
 		return "enter save (empty removes the name) · esc cancel"
 	case m.help || m.showOutput:
 		return "any key closes"
-	case m.details != nil:
-		return "↑/↓ scroll · esc back"
 	case m.tab == tabServers:
 		return "↑/↓ server · ←/→ pane · n new · d delete · p/l/v/i step · a all steps · o output · tab next · ? help · q quit"
 	case m.tab == tabLive:
 		return "←/→ pane · ↑/↓ select · space pause · c clear · tab next · ? help · q quit"
 	default:
-		return "↑/↓ move · enter open · space fold · / filter · r name host · L re-read every minute · R reload · tab next · ? help · q quit"
+		return "←/→ pane · ↑/↓ select · / filter · r name host · L re-read every minute · R reload · tab next · ? help · q quit"
 	}
 }
 
