@@ -108,6 +108,7 @@ func (v liveView) key(m model, key string) (tea.Model, tea.Cmd) {
 
 type edge struct {
 	from, to, service string
+	internal          bool
 	count             int
 }
 
@@ -145,7 +146,7 @@ func (v liveView) render(width, height int) string {
 		}
 		k := e.FromName + "→" + to + "|" + e.JA4
 		if edges[k] == nil {
-			edges[k] = &edge{from: e.FromName, to: to, service: e.Client.String()}
+			edges[k] = &edge{from: e.FromName, to: to, service: e.Client.String(), internal: e.ToName != e.To}
 		}
 		edges[k].count++
 	}
@@ -153,9 +154,11 @@ func (v liveView) render(width, height int) string {
 	for _, e := range edges {
 		list = append(list, e)
 	}
+	// A fixed order: counts over a sliding minute change with every poll, and
+	// sorting by them made the rows jump.
 	sort.Slice(list, func(i, j int) bool {
-		if list[i].count != list[j].count {
-			return list[i].count > list[j].count
+		if list[i].internal != list[j].internal {
+			return list[i].internal
 		}
 		if list[i].from != list[j].from {
 			return list[i].from < list[j].from
@@ -167,13 +170,17 @@ func (v liveView) render(width, height int) string {
 	})
 	b.WriteString("\n" + styHeading.Render("WHO TALKS TO WHOM") + styDim.Render("  last minute") + "\n")
 	maxCount := 1
-	if len(list) > 0 {
-		maxCount = list[0].count
+	for _, e := range list {
+		maxCount = max(maxCount, e.count)
 	}
 	edgeRows := min(len(list), max(3, (height-6)/2))
 	for _, e := range list[:edgeRows] {
 		bar := strings.Repeat("█", max(1, e.count*12/maxCount))
-		b.WriteString(truncate(fmt.Sprintf("  %s → %s  %s %s  %s", padRight(e.from, 16), padRight(e.to, 26),
+		scope := styDim.Render("ext")
+		if e.internal {
+			scope = styOK.Render("int")
+		}
+		b.WriteString(truncate(fmt.Sprintf("  %s %s → %s  %s %s  %s", scope, padRight(e.from, 16), padRight(e.to, 26),
 			styOK.Render(padRight(bar, 12)), padRight(fmt.Sprintf("%d×", e.count), 5), styDim.Render(e.service)), width) + "\n")
 	}
 
