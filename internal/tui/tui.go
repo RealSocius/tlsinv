@@ -218,7 +218,7 @@ func (m model) View() tea.View {
 	case m.tab == tabServers:
 		body = m.servers.view(m, m.width, bodyHeight)
 	case m.tab == tabLive:
-		body = m.live.render(m.width, bodyHeight)
+		body = m.renderLive(m.width, bodyHeight)
 	default:
 		body = m.inventory.render(m.cfg.Servers, m.width, bodyHeight)
 	}
@@ -275,7 +275,7 @@ func (m model) hints() string {
 	case m.tab == tabServers:
 		return "↑/↓ server · ←/→ pane · n new · d delete · p/l/v/i step · a all steps · o output · tab next · ? help · q quit"
 	case m.tab == tabLive:
-		return "space pause · c clear · tab next · ? help · q quit"
+		return "←/→ pane · ↑/↓ select · space pause · c clear · tab next · ? help · q quit"
 	default:
 		return "↑/↓ move · enter open · space fold · / filter · r name host · L re-read every minute · R reload · tab next · ? help · q quit"
 	}

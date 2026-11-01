@@ -18,6 +18,9 @@ const (
 )
 
 type liveView struct {
+	focus   int
+	group   int
+	edge    int
 	readers map[string]*kit.LiveReader
 	seen    map[string]bool
 	events  []kit.LiveEvent
@@ -102,96 +105,138 @@ func (v liveView) key(m model, key string) (tea.Model, tea.Cmd) {
 		m.live.paused = !m.live.paused
 	case "c":
 		m.live.events, m.live.seen = nil, map[string]bool{}
+	case "left", "h", "esc":
+		m.live.focus = max(0, m.live.focus-1)
+	case "right", "l", "enter":
+		m.live.focus = min(2, m.live.focus+1)
+	case "1", "2", "3":
+		m.live.focus = int(key[0] - '1')
+	case "up", "k":
+		m.live.move(-1)
+	case "down", "j":
+		m.live.move(1)
 	}
 	return m, nil
 }
 
-type edge struct {
-	from, to, service string
-	internal          bool
-	count             int
+func (v *liveView) move(by int) {
+	switch v.focus {
+	case 0:
+		v.group = max(0, v.group+by)
+		v.edge = 0
+	case 1:
+		v.edge = max(0, v.edge+by)
+	}
 }
 
-func (v liveView) render(width, height int) string {
-	var b strings.Builder
+// liveEdge is one host talking to one destination with one fingerprint in
+// the last minute.
+type liveEdge struct {
+	kit.Edge
+	events []kit.LiveEvent
+}
+
+// liveEdges groups the last minute by class, in priority order.
+func (m model) liveEdges() ([]string, map[string][]liveEdge) {
 	now := time.Now()
-	var recent []kit.LiveEvent
-	for _, e := range v.events {
-		if now.Sub(e.Time) <= liveWindow {
-			recent = append(recent, e)
+	byKey := map[string]*liveEdge{}
+	for _, e := range m.live.events {
+		if now.Sub(e.Time) > liveWindow {
+			continue
+		}
+		k := e.FromName + "\x00" + e.To + "\x00" + e.SNI + "\x00" + e.JA4
+		le, ok := byKey[k]
+		if !ok {
+			internal := e.ToName != e.To || kit.Internal(e.To, nil)
+			le = &liveEdge{Edge: kit.Edge{From: e.From, FromName: e.FromName, To: e.To, ToName: e.ToName, SNI: e.SNI,
+				JA4: e.JA4, Client: e.Client, Internal: internal, Class: m.cfg.Classify(internal, e.SNI), First: e.Time}}
+			byKey[k] = le
+		}
+		le.Handshakes++
+		le.Last = e.Time
+		le.events = append(le.events, e)
+	}
+	all := make([]kit.Edge, 0, len(byKey))
+	for _, le := range byKey {
+		all = append(all, le.Edge)
+	}
+	kit.SortEdges(m.cfg, all)
+	groups := map[string][]liveEdge{}
+	var order []string
+	for _, e := range all {
+		k := e.FromName + "\x00" + e.To + "\x00" + e.SNI + "\x00" + e.JA4
+		if _, ok := groups[e.ClassOf()]; !ok {
+			order = append(order, e.ClassOf())
+		}
+		groups[e.ClassOf()] = append(groups[e.ClassOf()], *byKey[k])
+	}
+	return order, groups
+}
+
+func (m model) renderLive(width, height int) string {
+	v := m.live
+	order, groups := m.liveEdges()
+	total := 0
+	for _, g := range groups {
+		for _, e := range g {
+			total += e.Handshakes
 		}
 	}
 	state := styOK.Render("● live")
 	if v.paused {
 		state = styWarn.Render("‖ paused")
 	}
-	head := fmt.Sprintf("%s  %s in the last minute", state, count(len(recent), "handshake"))
+	head := fmt.Sprintf("%s  %s in the last minute", state, count(total, "handshake"))
 	if !v.polled.IsZero() {
 		head += styDim.Render("  · read " + ago(v.polled) + ", every 5s")
 	}
-	b.WriteString(head + "\n")
 	if v.err != nil {
-		b.WriteString(styFail.Render(truncate(v.err.Error(), width)) + "\n")
+		head += "  " + styFail.Render(v.err.Error())
 	}
-	if len(v.events) == 0 {
-		b.WriteString(styDim.Render("\nNo live data. Live data comes from runs that are recording: start a capture\n(tlsinv capture start, or experiment/lab/lab.sh start) and traffic appears here within seconds."))
-		return b.String()
+	if total == 0 {
+		return head + "\n" + styDim.Render("\nNo live data. Live data comes from runs that are recording: start a capture\n(tlsinv capture start, or experiment/lab/lab.sh start) and traffic appears here within seconds.")
 	}
 
-	edges := map[string]*edge{}
-	for _, e := range recent {
-		to := e.ToName
-		if e.SNI != "" && to == e.To {
-			to = e.SNI
+	group := min(v.group, len(order)-1)
+	var classes pane
+	classes.title, classes.sel = "Classes", group
+	for _, c := range order {
+		n := 0
+		for _, e := range groups[c] {
+			n += e.Handshakes
 		}
-		k := e.FromName + "→" + to + "|" + e.JA4
-		if edges[k] == nil {
-			edges[k] = &edge{from: e.FromName, to: to, service: e.Client.String(), internal: e.ToName != e.To}
-		}
-		edges[k].count++
+		classes.rows = append(classes.rows, fmt.Sprintf("%-18s %4d", c, n))
 	}
-	list := make([]*edge, 0, len(edges))
+
+	edges := groups[order[group]]
+	sel := min(v.edge, len(edges)-1)
+	list := pane{title: "Connections · " + order[group], sel: sel}
 	for _, e := range edges {
-		list = append(list, e)
-	}
-	// A fixed order: counts over a sliding minute change with every poll, and
-	// sorting by them made the rows jump.
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].internal != list[j].internal {
-			return list[i].internal
-		}
-		if list[i].from != list[j].from {
-			return list[i].from < list[j].from
-		}
-		if list[i].to != list[j].to {
-			return list[i].to < list[j].to
-		}
-		return list[i].service < list[j].service
-	})
-	b.WriteString("\n" + styHeading.Render("WHO TALKS TO WHOM") + styDim.Render("  last minute") + "\n")
-	maxCount := 1
-	for _, e := range list {
-		maxCount = max(maxCount, e.count)
-	}
-	edgeRows := min(len(list), max(3, (height-6)/2))
-	for _, e := range list[:edgeRows] {
-		bar := strings.Repeat("█", max(1, e.count*12/maxCount))
-		scope := styDim.Render("ext")
-		if e.internal {
-			scope = styOK.Render("int")
-		}
-		b.WriteString(truncate(fmt.Sprintf("  %s %s → %s  %s %s  %s", scope, padRight(e.from, 16), padRight(e.to, 26),
-			styOK.Render(padRight(bar, 12)), padRight(fmt.Sprintf("%d×", e.count), 5), styDim.Render(e.service)), width) + "\n")
+		list.rows = append(list.rows, fmt.Sprintf("%s → %s %s %s", padRight(e.FromName, 10), padRight(e.Target(), 22),
+			padRight(styDim.Render(strings.SplitN(e.JA4, "_", 2)[0]), 11), styDim.Render(fmt.Sprintf("%d×", e.Handshakes))))
 	}
 
-	b.WriteString("\n" + styHeading.Render("FEED") + styDim.Render("  newest first") + "\n")
-	for i := len(v.events) - 1; i >= 0 && len(v.events)-1-i < height-edgeRows-8; i-- {
-		e := v.events[i]
-		to := e.ToName
-		if e.SNI != "" {
-			to += " " + styDim.Render("("+e.SNI+")")
-		}
-		b.WriteString(truncate(fmt.Sprintf("  %s  %s → %s  %s", e.Time.Format("15:04:05"), padRight(e.FromName, 16), padRight(to, 40), styDim.Render(e.JA4)), width) + "\n")
+	e := edges[sel]
+	detail := pane{title: "Detail", sel: -1}
+	scope := "external"
+	if e.Internal {
+		scope = "internal"
 	}
-	return b.String()
+	detail.rows = []string{
+		styHeading.Render(e.FromName + " → " + e.Target()),
+		styDim.Render(scope + " · class " + e.Class),
+		"",
+		"address      " + e.To,
+		"server name  " + e.SNI,
+		"fingerprint  " + e.JA4,
+		styDim.Render("             " + e.Client.String()),
+		fmt.Sprintf("last minute  %d× · last %s", e.Handshakes, e.Last.Format("15:04:05")),
+		"",
+		styHeading.Render("recent"),
+	}
+	for i := len(e.events) - 1; i >= 0 && len(e.events)-1-i < 8; i-- {
+		ev := e.events[i]
+		detail.rows = append(detail.rows, fmt.Sprintf("%s  :%d → :%d", ev.Time.Format("15:04:05"), ev.FromPort, ev.Port))
+	}
+	return head + "\n" + renderPanes([3]pane{classes, list, detail}, v.focus, width, height-1)
 }
