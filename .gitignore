@@ -1,5 +1,4 @@
 config.yaml
-logs/
-data/
 *.parquet
 .DS_Store
+runs/

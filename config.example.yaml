@@ -8,5 +8,4 @@ capture:
   interface: eth0
 
 storage:
-  logs: ./logs
-  parquet: ./data
+  runs: ./runs
