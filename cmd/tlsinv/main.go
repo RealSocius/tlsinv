@@ -34,6 +34,7 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
   tlsinv inventory                      hosts and services of every server, as JSON
+  tlsinv graph [--format mermaid|dot]   who calls whom, internal and external by class
 
 <run> is a run directory, a unique prefix of its id, or "latest". Runs live
 in $TLSINV_RUNS, default ./runs.
@@ -74,6 +75,13 @@ func dispatch(args []string) error {
 		return listRuns()
 	case "inventory":
 		return inventory()
+	case "graph":
+		fs := flag.NewFlagSet("graph", flag.ContinueOnError)
+		format := fs.String("format", "mermaid", "mermaid or dot")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return graph(*format)
 	case "process", "label", "verify", "integrity":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: tlsinv %s <run>", args[0])
@@ -207,4 +215,25 @@ func runCmd(args []string) error {
 	default:
 		return fmt.Errorf("usage: tlsinv run open <profile> <meta.json> | tlsinv run seal <run>")
 	}
+}
+
+func graph(format string) error {
+	cfg, err := kit.LoadConfig()
+	if err != nil {
+		return err
+	}
+	var edges []kit.Edge
+	for i := range cfg.Servers {
+		e, err := kit.Edges(cfg, &cfg.Servers[i])
+		if err != nil {
+			return err
+		}
+		edges = append(edges, e...)
+	}
+	out, err := kit.Graph(cfg, edges, format)
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	return nil
 }

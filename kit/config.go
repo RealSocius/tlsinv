@@ -28,7 +28,11 @@ type Server struct {
 
 type Config struct {
 	Servers []Server `yaml:"servers"`
-	path    string
+	// Rules and Rank are the opinion: which connections belong to
+	// which class, and which classes matter most. Empty means the defaults.
+	Rules []Rule   `yaml:"classify,omitempty"`
+	Rank  []string `yaml:"priority,omitempty"`
+	path  string
 }
 
 func ConfigPath() (string, error) {
