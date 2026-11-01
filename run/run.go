@@ -1,0 +1,312 @@
+// Package run is the only code that knows how a run is laid out on disk:
+// runs/<UTC start>-<profile>/ with meta.json, raw/, SHA256SUMS and derived/.
+// See README.md in this directory.
+package run
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	Checksums = "SHA256SUMS"
+	MetaFile  = "meta.json"
+	idLayout  = "20060102T150405Z"
+)
+
+type Run struct{ Dir string }
+
+// Code identifies the tlsinv build that produced a run.
+type Code struct {
+	Commit string `json:"commit"`
+	Dirty  bool   `json:"dirty"`
+}
+
+func Root() string {
+	if dir := os.Getenv("TLSINV_RUNS"); dir != "" {
+		return dir
+	}
+	return "runs"
+}
+
+func New(profile string) (Run, error) { return newAt(profile, time.Now()) }
+
+func newAt(profile string, start time.Time) (Run, error) {
+	dir, err := filepath.Abs(filepath.Join(Root(), start.UTC().Format(idLayout)+"-"+profile))
+	if err != nil {
+		return Run{}, err
+	}
+	if _, err := os.Stat(dir); err == nil {
+		return Run{}, fmt.Errorf("%s exists already", dir)
+	}
+	return Run{dir}, os.MkdirAll(filepath.Join(dir, "raw"), 0o755)
+}
+
+// Resolve accepts a run directory or a unique prefix of a run id.
+func Resolve(arg string) (Run, error) {
+	if arg == "" {
+		return Run{}, errors.New("a run id or directory is required")
+	}
+	if info, err := os.Stat(arg); err == nil && info.IsDir() {
+		dir, err := filepath.Abs(arg)
+		return Run{dir}, err
+	}
+	matches, _ := filepath.Glob(filepath.Join(Root(), arg+"*"))
+	switch len(matches) {
+	case 0:
+		return Run{}, fmt.Errorf("no run matches %q in %s", arg, Root())
+	case 1:
+		dir, err := filepath.Abs(matches[0])
+		return Run{dir}, err
+	default:
+		return Run{}, fmt.Errorf("%q matches several runs: %s", arg, strings.Join(matches, ", "))
+	}
+}
+
+func List() ([]Run, error) {
+	matches, err := filepath.Glob(filepath.Join(Root(), "*-*"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(matches)
+	runs := make([]Run, 0, len(matches))
+	for _, m := range matches {
+		if info, err := os.Stat(m); err == nil && info.IsDir() {
+			runs = append(runs, Run{m})
+		}
+	}
+	return runs, nil
+}
+
+func (r Run) ID() string      { return strings.SplitN(filepath.Base(r.Dir), "-", 2)[0] }
+func (r Run) Profile() string { return strings.SplitN(filepath.Base(r.Dir), "-", 2)[1] }
+
+func (r Run) Path(elem ...string) string {
+	return filepath.Join(append([]string{r.Dir}, elem...)...)
+}
+
+// Pcaps lists raw captures relative to the run directory, oldest first.
+func (r Run) Pcaps() ([]string, error) {
+	var pcaps []string
+	for _, pattern := range []string{"raw/*.pcap", "raw/pcap/*.pcap"} {
+		matches, err := filepath.Glob(r.Path(pattern))
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range matches {
+			rel, _ := filepath.Rel(r.Dir, m)
+			pcaps = append(pcaps, rel)
+		}
+	}
+	sort.Strings(pcaps)
+	return pcaps, nil
+}
+
+// Import makes a sealed run from files recorded elsewhere, such as by a lab
+// that captures on its own machines. meta is the recorder's description of the
+// recording; Import adds the run id, the profile and the tlsinv build. The run
+// id is the recording's start, taken from meta's "started" (RFC 3339).
+func Import(profile, metaPath string, files []string) (Run, error) {
+	var meta map[string]any
+	data, err := os.ReadFile(metaPath)
+	if err != nil {
+		return Run{}, err
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return Run{}, fmt.Errorf("%s: %w", metaPath, err)
+	}
+	code, err := CurrentCode()
+	if err != nil {
+		return Run{}, err
+	}
+	started, err := time.Parse(time.RFC3339, fmt.Sprint(meta["started"]))
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: \"started\" must be an RFC 3339 time: %w", metaPath, err)
+	}
+	r, err := newAt(profile, started)
+	if err != nil {
+		return r, err
+	}
+	meta["id"], meta["profile"], meta["tlsinv"] = r.ID(), profile, code
+	if err := r.WriteMeta(meta); err != nil {
+		return r, err
+	}
+	sealed := []string{MetaFile}
+	for _, file := range files {
+		name := "raw/" + filepath.Base(file)
+		if _, err := os.Stat(r.Path(name)); err == nil {
+			return r, fmt.Errorf("two files named %s", filepath.Base(file))
+		}
+		if err := copyFile(file, r.Path(name)); err != nil {
+			return r, err
+		}
+		sealed = append(sealed, name)
+	}
+	return r, r.Seal(sealed...)
+}
+
+func (r Run) WriteMeta(meta any) error {
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(r.Path(MetaFile), append(data, '\n'), 0o644)
+}
+
+func (r Run) ReadMeta(into any) error {
+	data, err := os.ReadFile(r.Path(MetaFile))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, into)
+}
+
+// Seal adds every file not yet listed to SHA256SUMS and makes it read-only.
+// Paths are relative to the run directory, where `shasum -c` is run from.
+func (r Run) Seal(files ...string) error {
+	sealed, err := r.sealed()
+	if err != nil {
+		return err
+	}
+	sums := r.Path(Checksums)
+	if _, err := os.Stat(sums); err == nil {
+		if err := os.Chmod(sums, 0o644); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(sums, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if sealed[file] {
+			continue
+		}
+		sum, err := sha256File(r.Path(file))
+		if err != nil {
+			f.Close()
+			return err
+		}
+		if _, err := fmt.Fprintf(f, "%s  %s\n", sum, file); err != nil {
+			f.Close()
+			return err
+		}
+		if err := os.Chmod(r.Path(file), 0o444); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(sums, 0o444)
+}
+
+// Verify returns the files whose checksum no longer matches.
+func (r Run) Verify() ([]string, error) {
+	f, err := os.Open(r.Path(Checksums))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var bad []string
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		want, file, ok := strings.Cut(scanner.Text(), "  ")
+		if !ok {
+			return nil, fmt.Errorf("malformed line in %s: %q", Checksums, scanner.Text())
+		}
+		if got, err := sha256File(r.Path(file)); err != nil || got != want {
+			bad = append(bad, file)
+		}
+	}
+	return bad, scanner.Err()
+}
+
+func (r Run) RequireDerived() error {
+	if _, err := os.Stat(r.Path("derived", "ssl.parquet")); err != nil {
+		return fmt.Errorf("%s: no derived/ssl.parquet, run 'tlsinv process' first", r.Dir)
+	}
+	return nil
+}
+
+func (r Run) sealed() (map[string]bool, error) {
+	sealed := map[string]bool{}
+	data, err := os.ReadFile(r.Path(Checksums))
+	if errors.Is(err, os.ErrNotExist) {
+		return sealed, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if _, file, ok := strings.Cut(line, "  "); ok {
+			sealed[file] = true
+		}
+	}
+	return sealed, nil
+}
+
+// CurrentCode reads the VCS stamp Go writes into every binary built with
+// `go build` inside the repository. A binary without it cannot vouch for the
+// code that produced a run, so that is an error rather than "unknown".
+func CurrentCode() (Code, error) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return Code{}, errors.New("binary carries no build info")
+	}
+	var code Code
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			code.Commit = s.Value
+		case "vcs.modified":
+			code.Dirty = s.Value == "true"
+		}
+	}
+	if code.Commit == "" {
+		return Code{}, errors.New("binary carries no VCS stamp; build it with 'go build' inside the repository, not 'go run'")
+	}
+	return code, nil
+}
+
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func copyFile(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.Create(to)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return err
+	}
+	return dst.Close()
+}

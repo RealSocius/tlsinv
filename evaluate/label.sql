@@ -1,22 +1,8 @@
-#!/usr/bin/env bash
-# Label a lab run's handshakes with the process that opened them and report
-# what could not be labelled.
-#   evaluate/label.sh runs/<run>
-#
-# Writes derived/labelled.parquet (uid, host, ja4, ja4s, server_name, comm) and
-# derived/unlabelled.parquet. Needs ingest/process.sh first.
-set -euo pipefail
+-- Labels each handshake with the process that opened it.
+-- OrbStack machines share one kernel, so an oracle may also record the
+-- connections of its neighbours; DISTINCT folds the copies. The join key is the
+-- four-tuple within a few seconds, never the file the record came from.
 
-dir="$(cd "${1:?usage: label.sh <run dir>}" && pwd)"
-cd "$dir"
-[ -f derived/ssl.parquet ] || { echo "$dir: run ingest/process.sh first" >&2; exit 1; }
-
-jq -c '.machines[] | { host: .name, ip }' meta.json > derived/machines.json
-
-# OrbStack machines share one kernel, so an oracle may also record the
-# connections of its neighbours; DISTINCT folds the copies. The join key is the
-# four-tuple within a few seconds, never the file the record came from.
-duckdb <<'SQL'
 CREATE TEMP TABLE machines AS SELECT * FROM read_json_auto('derived/machines.json');
 CREATE TEMP TABLE ssl AS SELECT * FROM 'derived/ssl.parquet';
 CREATE TEMP TABLE oracle AS
@@ -52,4 +38,3 @@ SELECT count(*) AS handshakes,
        round(100.0 * labelled / handshakes, 1) AS coverage_pct
 FROM (SELECT DISTINCT uid FROM joined);
 SELECT * FROM 'derived/unlabelled.parquet';
-SQL

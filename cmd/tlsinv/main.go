@@ -1,0 +1,144 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"text/tabwriter"
+
+	"github.com/RealSocius/tlsinv/capture"
+	"github.com/RealSocius/tlsinv/evaluate"
+	groundtruth "github.com/RealSocius/tlsinv/ground-truth"
+	"github.com/RealSocius/tlsinv/ingest"
+	"github.com/RealSocius/tlsinv/internal/docker"
+	"github.com/RealSocius/tlsinv/run"
+)
+
+const usage = `tlsinv: passive asset discovery from TLS metadata
+
+  tlsinv build                          build the sensor and verify images
+  tlsinv capture start <interface>      start the sensor, open a site run
+  tlsinv capture stop | status
+  tlsinv oracle                         print one JSON line per connection (root)
+  tlsinv import <profile> <meta.json> <file>...
+                                        seal files recorded elsewhere as a run
+  tlsinv runs                           list runs
+  tlsinv process <run>                  pcaps -> derived/ssl.parquet
+  tlsinv label <run>                    join handshakes with oracle records
+  tlsinv verify <run>                   recompute every JA4 independently
+  tlsinv check <run> [host ip...]       checksums, hosts without JA4, gaps
+
+<run> is a run directory or a unique prefix of its id. Runs live in
+$TLSINV_RUNS, default ./runs.
+`
+
+func main() {
+	if err := dispatch(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "tlsinv:", err)
+		os.Exit(1)
+	}
+}
+
+func dispatch(args []string) error {
+	if len(args) == 0 {
+		fmt.Print(usage)
+		return nil
+	}
+	switch args[0] {
+	case "build":
+		for _, image := range []string{docker.SensorImage, docker.VerifyImage} {
+			if err := docker.Build(image); err != nil {
+				return err
+			}
+			fmt.Println("built", image)
+		}
+		return nil
+	case "capture":
+		return captureCmd(args[1:])
+	case "oracle":
+		return groundtruth.Oracle(os.Stdout)
+	case "import":
+		if len(args) < 4 {
+			return fmt.Errorf("usage: tlsinv import <profile> <meta.json> <file>...")
+		}
+		r, err := run.Import(args[1], args[2], args[3:])
+		if err == nil {
+			fmt.Println("run", r.Dir)
+		}
+		return err
+	case "runs":
+		return listRuns()
+	case "process", "label", "verify", "check":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: tlsinv %s <run>", args[0])
+		}
+		r, err := run.Resolve(args[1])
+		if err != nil {
+			return err
+		}
+		switch args[0] {
+		case "process":
+			return ingest.Process(r)
+		case "label":
+			return evaluate.Label(r)
+		case "verify":
+			return evaluate.Verify(r)
+		default:
+			return evaluate.Check(r, args[2:])
+		}
+	default:
+		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
+	}
+}
+
+func captureCmd(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: tlsinv capture start <interface> | stop | status")
+	}
+	switch args[0] {
+	case "start":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: tlsinv capture start <interface>")
+		}
+		r, err := capture.Start(args[1])
+		if err == nil {
+			fmt.Println("run", r.Dir)
+		}
+		return err
+	case "stop":
+		return capture.Stop()
+	case "status":
+		status, err := capture.Status()
+		fmt.Println(status)
+		return err
+	default:
+		return fmt.Errorf("unknown capture command %q", args[0])
+	}
+}
+
+func listRuns() error {
+	runs, err := run.List()
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "RUN\tPROFILE\tPCAPS\tPROCESSED\tDIRTY")
+	for _, r := range runs {
+		pcaps, err := r.Pcaps()
+		if err != nil {
+			return err
+		}
+		var meta struct {
+			Code *run.Code `json:"tlsinv"`
+		}
+		if err := r.ReadMeta(&meta); err != nil {
+			return err
+		}
+		dirty := "unrecorded"
+		if meta.Code != nil {
+			dirty = strconv.FormatBool(meta.Code.Dirty)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%t\t%s\n", r.ID(), r.Profile(), len(pcaps), r.RequireDerived() == nil, dirty)
+	}
+	return w.Flush()
+}

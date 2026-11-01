@@ -2,3 +2,4 @@ config.yaml
 *.parquet
 .DS_Store
 runs/
+bin/
