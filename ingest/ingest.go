@@ -6,6 +6,7 @@ package ingest
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,7 +22,7 @@ type provenance struct {
 	Versions []string `json:"versions"`
 }
 
-func Process(r run.Run) error {
+func Process(r run.Run, out io.Writer) error {
 	pcaps, err := r.Pcaps()
 	if err != nil {
 		return err
@@ -43,11 +44,11 @@ func Process(r run.Run) error {
 		return err
 	}
 	for _, pcap := range pcaps {
-		out := r.Path("derived", "ssl", strings.TrimSuffix(filepath.Base(pcap), ".pcap")+".json")
-		if _, err := os.Stat(out); err == nil {
+		target := r.Path("derived", "ssl", strings.TrimSuffix(filepath.Base(pcap), ".pcap")+".json")
+		if _, err := os.Stat(target); err == nil {
 			continue
 		}
-		if err := zeek(r.Dir, pcap, out); err != nil {
+		if err := zeek(r.Dir, pcap, target, out); err != nil {
 			return err
 		}
 	}
@@ -60,7 +61,7 @@ func Process(r run.Run) error {
 		return err
 	}
 	count, err := sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", "SELECT count(*) FROM 'derived/ssl.parquet'")
-	fmt.Printf("%s: %s records\n", r.Path("derived", "ssl.parquet"), count)
+	fmt.Fprintf(out, "%s: %s records\n", r.Path("derived", "ssl.parquet"), count)
 	return err
 }
 
@@ -108,7 +109,7 @@ func checkProvenance(r run.Run) error {
 //
 // -C: virtual NICs offload checksum computation, so Zeek would drop every
 // packet as corrupt and silently produce no ssl.log at all.
-func zeek(dir, pcap, out string) error {
+func zeek(dir, pcap, out string, progress io.Writer) error {
 	work, err := os.MkdirTemp("", "tlsinv-zeek-")
 	if err != nil {
 		return err
@@ -142,7 +143,7 @@ func zeek(dir, pcap, out string) error {
 		return err
 	}
 	for _, remark := range remarks {
-		fmt.Fprintln(os.Stderr, remark)
+		fmt.Fprintln(progress, remark)
 	}
 	if err := os.WriteFile(out+".tmp", ssl, 0o644); err != nil {
 		return err

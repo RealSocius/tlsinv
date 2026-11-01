@@ -1,0 +1,132 @@
+// Package kit is the backend behind every human front end of tlsinv: the
+// servers you capture on, their runs, and the inventory built from them. It
+// holds no UI types, so a terminal UI and a web UI can share it.
+package kit
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Connection struct {
+	// local: runs are a directory on this machine. ssh: Target is a host from
+	// ~/.ssh/config, jump hosts included.
+	Type   string `yaml:"type"`
+	Target string `yaml:"target,omitempty"`
+}
+
+type Server struct {
+	Name       string            `yaml:"name"`
+	Connection Connection        `yaml:"connection"`
+	Runs       string            `yaml:"runs"`
+	Hosts      map[string]string `yaml:"hosts,omitempty"`
+}
+
+type Config struct {
+	Servers []Server `yaml:"servers"`
+	path    string
+}
+
+func ConfigPath() (string, error) {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Join(dir, "tlsinv", "config.yaml"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "tlsinv", "config.yaml"), nil
+}
+
+// LoadConfig returns an empty configuration when none exists yet, so a first
+// start opens the server list instead of failing.
+func LoadConfig() (*Config, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	cfg := &Config{path: path}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func (c *Config) Save() error {
+	data, err := yaml.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+		return err
+	}
+	tmp := c.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, c.path)
+}
+
+func (c *Config) Path() string { return c.path }
+
+func (c *Config) Server(name string) (*Server, error) {
+	for i := range c.Servers {
+		if c.Servers[i].Name == name {
+			return &c.Servers[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no server %q in %s", name, c.path)
+}
+
+func (c *Config) AddServer(s Server) error {
+	if s.Name == "" {
+		return errors.New("a server needs a name")
+	}
+	if _, err := c.Server(s.Name); err == nil {
+		return fmt.Errorf("server %q exists already", s.Name)
+	}
+	switch s.Connection.Type {
+	case "local":
+	case "ssh":
+		if s.Connection.Target == "" {
+			return errors.New("an ssh server needs a target")
+		}
+	default:
+		return fmt.Errorf("connection type %q: use local or ssh", s.Connection.Type)
+	}
+	if s.Runs == "" {
+		return errors.New("a server needs a runs directory")
+	}
+	c.Servers = append(c.Servers, s)
+	return nil
+}
+
+// HostName returns the name given to an address, or the address itself.
+func (s *Server) HostName(ip string) string {
+	if name, ok := s.Hosts[ip]; ok {
+		return name
+	}
+	return ip
+}
+
+func (s *Server) NameHost(ip, name string) {
+	if s.Hosts == nil {
+		s.Hosts = map[string]string{}
+	}
+	if name == "" {
+		delete(s.Hosts, ip)
+		return
+	}
+	s.Hosts[ip] = name
+}

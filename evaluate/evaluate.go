@@ -29,7 +29,7 @@ type machine struct {
 }
 
 // Label writes derived/labelled.parquet and derived/unlabelled.parquet.
-func Label(r run.Run) error {
+func Label(r run.Run, out io.Writer) error {
 	if err := r.RequireDerived(); err != nil {
 		return err
 	}
@@ -48,13 +48,13 @@ func Label(r run.Run) error {
 	if err := os.WriteFile(r.Path("derived", "machines.json"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	return sql(r, "label.sql")
+	return sql(r, "label.sql", out)
 }
 
 // Verify recomputes every JA4 with FoxIO's Python reference on top of tshark,
 // which shares no code with the Zeek plugin. It fails on any disagreement
 // other than the known reference defect.
-func Verify(r run.Run) error {
+func Verify(r run.Run, out io.Writer) error {
 	if err := r.RequireDerived(); err != nil {
 		return err
 	}
@@ -70,15 +70,15 @@ func Verify(r run.Run) error {
 	}
 	for _, d := range derived {
 		name := strings.TrimSuffix(filepath.Base(d), ".json")
-		out := r.Path("derived", "reference", name+".json")
-		if _, err := os.Stat(out); err == nil {
+		target := r.Path("derived", "reference", name+".json")
+		if _, err := os.Stat(target); err == nil {
 			continue
 		}
-		if err := reference(r, name, out); err != nil {
+		if err := reference(r, name, target); err != nil {
 			return err
 		}
 	}
-	if err := sql(r, "verify.sql"); err != nil {
+	if err := sql(r, "verify.sql", out); err != nil {
 		return err
 	}
 	bad, err := count(r, fmt.Sprintf("SELECT count(*) FROM 'derived/ja4_verify.parquet' WHERE verdict NOT IN ('match', '%s')", knownReferenceDefect))
@@ -95,7 +95,7 @@ func Verify(r run.Run) error {
 // on a day of the run, or the capture has a gap of more than an hour. A
 // running sensor can still yield nothing usable (D54), so this counts JA4 per
 // host. Expected hosts default to the machines listed in meta.json.
-func Check(r run.Run, expected []string) error {
+func Check(r run.Run, expected []string, out io.Writer) error {
 	if err := r.RequireDerived(); err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func Check(r run.Run, expected []string) error {
 	if err := os.WriteFile(r.Path("derived", "expected.json"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	if err := sql(r, "integrity.sql"); err != nil {
+	if err := sql(r, "integrity.sql", out); err != nil {
 		return err
 	}
 	failures, err := count(r, "SELECT (SELECT count(*) FROM 'derived/per_host_day.parquet' WHERE ja4_records = 0) + (SELECT count(*) FROM 'derived/gaps.parquet')")
@@ -130,9 +130,9 @@ func Check(r run.Run, expected []string) error {
 		return err
 	}
 	if failures > 0 {
-		return fmt.Errorf("%d integrity findings", failures)
+		return fmt.Errorf("%d host-days without JA4 or gaps over an hour", failures)
 	}
-	fmt.Println("OK")
+	fmt.Fprintln(out, "OK")
 	return nil
 }
 
@@ -194,13 +194,13 @@ func labMachines(r run.Run) ([]machine, error) {
 	return meta.Machines, nil
 }
 
-func sql(r run.Run, file string) error {
+func sql(r run.Run, file string, w io.Writer) error {
 	script, err := tlsinv.Files.ReadFile("evaluate/" + file)
 	if err != nil {
 		return err
 	}
-	out, err := sh.Out(r.Dir, bytes.NewReader(script), "duckdb")
-	fmt.Print(out)
+	result, err := sh.Out(r.Dir, bytes.NewReader(script), "duckdb")
+	fmt.Fprint(w, result)
 	return err
 }
 

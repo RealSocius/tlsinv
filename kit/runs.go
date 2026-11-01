@@ -1,0 +1,115 @@
+package kit
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/RealSocius/tlsinv/evaluate"
+	"github.com/RealSocius/tlsinv/ingest"
+	"github.com/RealSocius/tlsinv/internal/sh"
+	"github.com/RealSocius/tlsinv/run"
+)
+
+// Step is one stage of the pipeline a run goes through after recording.
+type Step string
+
+const (
+	StepProcess   Step = "process"
+	StepLabel     Step = "label"
+	StepVerify    Step = "verify"
+	StepIntegrity Step = "integrity"
+)
+
+var Steps = []Step{StepProcess, StepLabel, StepVerify, StepIntegrity}
+
+// RunInfo is a run as a front end shows it: which steps produced output.
+type RunInfo struct {
+	run.Run
+	Pcaps int
+	Done  map[Step]bool
+}
+
+// stepOutput is the file a step leaves behind; its presence marks the step done.
+var stepOutput = map[Step]string{
+	StepProcess:   "derived/ssl.parquet",
+	StepLabel:     "derived/labelled.parquet",
+	StepVerify:    "derived/ja4_verify.parquet",
+	StepIntegrity: "derived/per_host_day.parquet",
+}
+
+func Runs(s *Server) ([]RunInfo, error) {
+	if s.Connection.Type != "local" {
+		return nil, fmt.Errorf("%s: runs over %s connections are not built yet; only local servers for now", s.Name, s.Connection.Type)
+	}
+	root, err := filepath.Glob(filepath.Join(s.Runs, "*-*"))
+	if err != nil {
+		return nil, err
+	}
+	infos := make([]RunInfo, 0, len(root))
+	for i := len(root) - 1; i >= 0; i-- {
+		if info, err := os.Stat(root[i]); err != nil || !info.IsDir() {
+			continue
+		}
+		r := run.Run{Dir: root[i]}
+		pcaps, err := r.Pcaps()
+		if err != nil {
+			return nil, err
+		}
+		done := map[Step]bool{}
+		for step, file := range stepOutput {
+			_, err := os.Stat(r.Path(file))
+			done[step] = err == nil
+		}
+		infos = append(infos, RunInfo{Run: r, Pcaps: len(pcaps), Done: done})
+	}
+	return infos, nil
+}
+
+// RunStep runs one pipeline step and returns what it printed. A site run
+// knows no machines, so integrity expects the hosts named for the server.
+func RunStep(s *Server, r run.Run, step Step) (string, error) {
+	var out bytes.Buffer
+	var err error
+	switch step {
+	case StepProcess:
+		err = ingest.Process(r, &out)
+	case StepLabel:
+		err = evaluate.Label(r, &out)
+	case StepVerify:
+		err = evaluate.Verify(r, &out)
+	case StepIntegrity:
+		var expected []string
+		if r.Profile() == "site" {
+			for ip := range s.Hosts {
+				expected = append(expected, ip)
+			}
+			if len(expected) == 0 {
+				return "", fmt.Errorf("name the hosts of %s first; integrity needs to know which hosts to expect", s.Name)
+			}
+		}
+		err = evaluate.Check(r, expected, &out)
+	default:
+		err = fmt.Errorf("unknown step %q", step)
+	}
+	return out.String(), err
+}
+
+// Summary is one line on what a finished step found, for a status bar.
+func Summary(r run.Run, step Step) (string, error) {
+	queries := map[Step]string{
+		StepProcess: `SELECT count(*) || ' handshakes' FROM 'derived/ssl.parquet'`,
+		StepLabel: `SELECT (SELECT count(DISTINCT uid) FROM 'derived/labelled.parquet') || ' of ' ||
+			(SELECT count(*) FROM 'derived/ssl.parquet') || ' handshakes labelled'`,
+		StepVerify: `SELECT string_agg(n || ' ' || verdict, ' · ' ORDER BY n DESC)
+			FROM (SELECT verdict, count(*) AS n FROM 'derived/ja4_verify.parquet' GROUP BY verdict)`,
+		StepIntegrity: `SELECT (SELECT count(*) FROM 'derived/per_host_day.parquet' WHERE ja4_records = 0) || ' host-days without JA4 · ' ||
+			(SELECT count(*) FROM 'derived/gaps.parquet') || ' gaps'`,
+	}
+	q, ok := queries[step]
+	if !ok {
+		return "", fmt.Errorf("unknown step %q", step)
+	}
+	return sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", q)
+}

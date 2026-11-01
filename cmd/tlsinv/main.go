@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -11,11 +12,14 @@ import (
 	groundtruth "github.com/RealSocius/tlsinv/ground-truth"
 	"github.com/RealSocius/tlsinv/ingest"
 	"github.com/RealSocius/tlsinv/internal/docker"
+	"github.com/RealSocius/tlsinv/internal/tui"
+	"github.com/RealSocius/tlsinv/kit"
 	"github.com/RealSocius/tlsinv/run"
 )
 
 const usage = `tlsinv: passive asset discovery from TLS metadata
 
+  tlsinv                                the terminal UI: servers and inventory
   tlsinv build                          build the sensor and verify images
   tlsinv capture start <interface>      start the sensor, open a site run
   tlsinv capture stop | status
@@ -27,6 +31,7 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv label <run>                    join handshakes with oracle records
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
+  tlsinv inventory                      hosts and services of every server, as JSON
 
 <run> is a run directory, a unique prefix of its id, or "latest". Runs live
 in $TLSINV_RUNS, default ./runs.
@@ -40,6 +45,9 @@ func main() {
 }
 
 func dispatch(args []string) error {
+	if len(args) == 0 && isTerminal() {
+		return tui.Run()
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Print(usage)
 		return nil
@@ -69,6 +77,8 @@ func dispatch(args []string) error {
 		return err
 	case "runs":
 		return listRuns()
+	case "inventory":
+		return inventory()
 	case "process", "label", "verify", "integrity":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: tlsinv %s <run>", args[0])
@@ -79,13 +89,13 @@ func dispatch(args []string) error {
 		}
 		switch args[0] {
 		case "process":
-			return ingest.Process(r)
+			return ingest.Process(r, os.Stdout)
 		case "label":
-			return evaluate.Label(r)
+			return evaluate.Label(r, os.Stdout)
 		case "verify":
-			return evaluate.Verify(r)
+			return evaluate.Verify(r, os.Stdout)
 		default:
-			return evaluate.Check(r, args[2:])
+			return evaluate.Check(r, args[2:], os.Stdout)
 		}
 	default:
 		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
@@ -147,4 +157,29 @@ func listRuns() error {
 		fmt.Fprintf(w, "%s\t%s\t%d\t%t\t%s\n", r.ID(), r.Profile(), len(pcaps), r.RequireDerived() == nil, dirty)
 	}
 	return w.Flush()
+}
+
+// isTerminal keeps pipes and cron on plain output: without a terminal there is
+// no one to drive the UI.
+func isTerminal() bool {
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func inventory() error {
+	cfg, err := kit.LoadConfig()
+	if err != nil {
+		return err
+	}
+	all := map[string][]kit.Host{}
+	for i := range cfg.Servers {
+		hosts, err := kit.Inventory(&cfg.Servers[i])
+		if err != nil {
+			return err
+		}
+		all[cfg.Servers[i].Name] = hosts
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(all)
 }

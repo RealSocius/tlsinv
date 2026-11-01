@@ -45,6 +45,22 @@ GOOS=linux GOARCH=amd64 go build -o bin/tlsinv-linux-amd64 ./cmd/tlsinv
 bin/tlsinv build                             # sensor and verify images
 ```
 
+## The terminal UI
+
+`tlsinv` without arguments opens it. **Servers** lists where you capture and the
+runs of each, with the pipeline steps a run has gone through; `p`, `l`, `v`, `i`
+run a step on the selected run, `a` runs all of them. **Inventory** shows what
+runs where, as a tree of server → host → service; `enter` opens the
+handshakes behind a host or service, `r` gives a host a name, `/` filters, `L`
+re-reads every minute. `?` explains the rest.
+
+Servers and host names live in `~/.config/tlsinv/config.yaml`. A `local` server
+is a runs directory on this machine. Servers reached over `ssh` (deploy, remote
+capture, sync) are next; until then they are listed with an explanatory error.
+
+All of it goes through [`kit/`](kit), which holds no UI code, so another front
+end can sit on the same backend.
+
 ## Quickstart
 
 ```sh
