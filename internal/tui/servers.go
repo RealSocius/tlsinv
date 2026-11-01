@@ -56,7 +56,7 @@ func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 	case "up", "k":
 		if m.servers.runsPane {
 			m.servers.runSel = max(0, m.servers.runSel-1)
-			return m, nil
+			return m.explainRun(), nil
 		}
 		m.servers.sel = max(0, m.servers.sel-1)
 		m.servers.runSel = 0
@@ -64,7 +64,7 @@ func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		if m.servers.runsPane {
 			m.servers.runSel = min(len(m.servers.runs)-1, m.servers.runSel+1)
-			return m, nil
+			return m.explainRun(), nil
 		}
 		m.servers.sel = min(len(m.cfg.Servers)-1, m.servers.sel+1)
 		m.servers.runSel = 0
@@ -164,7 +164,7 @@ func (v serversView) view(m model, width, height int) string {
 	}
 
 	var right strings.Builder
-	right.WriteString(styHeading.Render("RUNS") + "  " + styDim.Render("process label verify integrity") + "\n")
+	right.WriteString(styHeading.Render("RUNS") + strings.Repeat(" ", 42) + styDim.Render("process label verify integrity") + "\n")
 	switch {
 	case v.runsErr != nil:
 		right.WriteString(styFail.Render(v.runsErr.Error()))
@@ -172,8 +172,8 @@ func (v serversView) view(m model, width, height int) string {
 		right.WriteString(styDim.Render("no runs in " + m.selectedServer().Runs))
 	default:
 		for i, r := range v.runs {
-			line := fmt.Sprintf("%-18s %-5s %3d pcaps   %s       %s     %s        %s",
-				r.ID(), r.Profile(), r.Pcaps,
+			line := fmt.Sprintf("%-18s %-5s %s %3d pcaps   %s       %s     %s        %s",
+				r.ID(), r.Profile(), padRight(stateText(r.State), 13), r.Pcaps,
 				mark(r.Done[kit.StepProcess]), mark(r.Done[kit.StepLabel]), mark(r.Done[kit.StepVerify]), mark(r.Done[kit.StepIntegrity]))
 			if i == v.runSel && v.runsPane {
 				line = stySelected.Render("▸ ") + line
@@ -189,4 +189,32 @@ func (v serversView) view(m model, width, height int) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top,
 		lipgloss.NewStyle().Width(leftWidth).Render(left.String()),
 		lipgloss.NewStyle().Width(width-leftWidth).Render(right.String()))
+}
+
+func stateText(s kit.RunState) string {
+	switch s {
+	case kit.StateRecording:
+		return styOK.Render("● recording")
+	case kit.StateAborted:
+		return styFail.Render("✗ aborted")
+	default:
+		return styDim.Render("sealed")
+	}
+}
+
+// explainRun puts what the user must know about the selected run into the
+// status line: why it was aborted, or that it is still being written.
+func (m model) explainRun() model {
+	if len(m.servers.runs) == 0 {
+		return m
+	}
+	switch r := m.servers.runs[m.servers.runSel]; r.State {
+	case kit.StateAborted:
+		m.status, m.statusErr = "aborted: "+r.Aborted, true
+	case kit.StateRecording:
+		m.status, m.statusErr = "still recording: steps use only the completed pcaps; watch it on the Live tab", false
+	default:
+		m.status, m.statusErr = "", false
+	}
+	return m
 }

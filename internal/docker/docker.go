@@ -38,7 +38,7 @@ func Build(image string, progress io.Writer) error {
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), dockerfile, 0o644); err != nil {
 		return err
 	}
-	cmd := exec.Command("docker", "build", "--progress", "plain", "-t", image, ".")
+	cmd := exec.Command("docker", "build", "-t", image, ".")
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = progress, progress
 	return cmd.Run()

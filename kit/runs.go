@@ -24,11 +24,24 @@ const (
 
 var Steps = []Step{StepProcess, StepLabel, StepVerify, StepIntegrity}
 
-// RunInfo is a run as a front end shows it: which steps produced output.
+// RunState says whether a run is still being written, was given up, or is
+// complete.
+type RunState string
+
+const (
+	StateRecording RunState = "recording"
+	StateAborted   RunState = "aborted"
+	StateSealed    RunState = "sealed"
+)
+
+// RunInfo is a run as a front end shows it: its state and which steps
+// produced output.
 type RunInfo struct {
 	run.Run
-	Pcaps int
-	Done  map[Step]bool
+	Pcaps   int
+	State   RunState
+	Aborted string
+	Done    map[Step]bool
 }
 
 // stepOutput is the file a step leaves behind; its presence marks the step done.
@@ -62,7 +75,20 @@ func Runs(s *Server) ([]RunInfo, error) {
 			_, err := os.Stat(r.Path(file))
 			done[step] = err == nil
 		}
-		infos = append(infos, RunInfo{Run: r, Pcaps: len(pcaps), Done: done})
+		var meta struct {
+			Aborted string `json:"aborted"`
+		}
+		if err := r.ReadMeta(&meta); err != nil {
+			return nil, err
+		}
+		state := StateSealed
+		switch {
+		case r.Recording():
+			state = StateRecording
+		case meta.Aborted != "":
+			state = StateAborted
+		}
+		infos = append(infos, RunInfo{Run: r, Pcaps: len(pcaps), State: state, Aborted: meta.Aborted, Done: done})
 	}
 	return infos, nil
 }
