@@ -81,6 +81,34 @@ classes, for documents.
 All of it goes through [`kit/`](kit), which holds no UI code, so another front
 end can sit on the same backend.
 
+## On a server
+
+A server reached over ssh is one entry in the config; everything else runs
+from the laptop. ssh goes through `~/.ssh/config`, so jump hosts and connection
+sharing apply.
+
+```yaml
+servers:
+  - name: hv-nonprod
+    connection: { type: ssh, target: H-hypervisor }
+    runs: /var/lib/tlsinv/runs
+    capture: { interface: br0, rotate: 5m }
+```
+
+```sh
+tlsinv server test hv-nonprod     # read-only: sudo, docker, interface, disk, internet
+tlsinv server deploy hv-nonprod   # /opt/tlsinv: tlsinv, pinned duckdb; builds the sensor image
+tlsinv server start hv-nonprod    # sensor on the interface, a new site run
+tlsinv server sync hv-nonprod     # processes there, copies meta.json and derived/ here
+tlsinv server stop hv-nonprod
+tlsinv server remove hv-nonprod   # sensor, images, binaries; the runs stay
+```
+
+Raw pcaps never leave the server: processing and verification run there, and
+the laptop keeps only `meta.json` and `derived/` in `~/.cache/tlsinv/<server>`.
+The TUI does the same with `t`, `D`, `s`, `x`, `y` on the Servers tab, and its
+Live tab reads the server's live log over the same connection.
+
 ## Quickstart
 
 ```sh

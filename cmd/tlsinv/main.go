@@ -22,6 +22,9 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
 
   tlsinv                                the terminal UI: servers and inventory
   tlsinv build                          build the sensor and verify images
+  tlsinv version                        the commit this binary was built from
+  tlsinv server test|deploy|start|stop|status|sync|remove <name>
+                                        an ssh server from the config
   tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>]
                                         start the sensor: pcaps plus live Zeek
   tlsinv capture stop | status
@@ -67,6 +70,15 @@ func dispatch(args []string) error {
 		return nil
 	case "capture":
 		return captureCmd(args[1:])
+	case "version":
+		code, err := run.CurrentCode()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("tlsinv %s dirty=%t\n", code.Commit, code.Dirty)
+		return nil
+	case "server":
+		return serverCmd(args[1:])
 	case "oracle":
 		return groundtruth.Oracle(os.Stdout)
 	case "run":
@@ -236,4 +248,59 @@ func graph(format string) error {
 	}
 	fmt.Print(out)
 	return nil
+}
+
+func serverCmd(args []string) error {
+	if len(args) != 2 {
+		return fmt.Errorf("usage: tlsinv server test|deploy|start|stop|status|sync|remove <name>")
+	}
+	cfg, err := kit.LoadConfig()
+	if err != nil {
+		return err
+	}
+	s, err := cfg.Server(args[1])
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "test":
+		checks, err := kit.Test(s)
+		if err != nil {
+			return err
+		}
+		failed := 0
+		for _, c := range checks {
+			mark := "ok  "
+			if !c.OK {
+				mark, failed = "FAIL", failed+1
+			}
+			fmt.Printf("%s %-24s %s\n", mark, c.Name, c.Detail)
+		}
+		if failed > 0 {
+			return fmt.Errorf("%d checks failed", failed)
+		}
+		return nil
+	case "deploy":
+		binary, err := kit.LinuxBinary()
+		if err != nil {
+			return err
+		}
+		return kit.Deploy(s, binary, os.Stdout)
+	case "start":
+		out, err := kit.Start(s)
+		fmt.Println(out)
+		return err
+	case "stop":
+		return kit.Stop(s)
+	case "status":
+		out, err := kit.Status(s)
+		fmt.Println(out)
+		return err
+	case "sync":
+		return kit.Sync(s, os.Stdout)
+	case "remove":
+		return kit.Remove(s, os.Stdout)
+	default:
+		return fmt.Errorf("unknown server command %q", args[0])
+	}
 }

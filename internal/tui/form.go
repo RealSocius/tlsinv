@@ -29,6 +29,8 @@ const (
 	fieldType
 	fieldTarget
 	fieldRuns
+	fieldInterface
+	fieldRotate
 )
 
 func newServerForm() serverForm {
@@ -42,7 +44,9 @@ func newServerForm() serverForm {
 		mk("Name", "how the server is shown, e.g. lab or hv-nonprod", ""),
 		mk("Connection", "local (a runs directory here) or ssh", "local"),
 		mk("SSH target", "host from ~/.ssh/config; empty for local", ""),
-		mk("Runs directory", "where its runs live, e.g. ~/DEV/repos/master-thesis/data/runs", ""),
+		mk("Runs directory", "where its runs live on the server, e.g. /var/lib/tlsinv/runs", ""),
+		mk("Interface", "ssh: capture interface on the server, e.g. br0", ""),
+		mk("Rotation", "ssh: new pcap every …, how far processed data lags", "5m"),
 	}}
 }
 
@@ -95,6 +99,7 @@ func (f serverForm) server() (kit.Server, error) {
 		Name:       v(fieldName),
 		Connection: kit.Connection{Type: v(fieldType), Target: v(fieldTarget)},
 		Runs:       expandHome(v(fieldRuns)),
+		Capture:    kit.Capture{Interface: v(fieldInterface), Rotate: v(fieldRotate)},
 	}, nil
 }
 

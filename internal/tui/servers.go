@@ -75,6 +75,8 @@ func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 	case "left":
 		m.servers.runsPane = false
 		return m, nil
+	case "t", "D", "s", "x", "y":
+		return m.serverAction(key)
 	case "n":
 		f := newServerForm()
 		m.form = &f
@@ -217,4 +219,62 @@ func (m model) explainRun() model {
 		m.status, m.statusErr = "", false
 	}
 	return m
+}
+
+// serverAction runs a control command against the selected ssh server.
+func (m model) serverAction(key string) (tea.Model, tea.Cmd) {
+	s := m.selectedServer()
+	if s == nil {
+		return m, nil
+	}
+	if s.Connection.Type != "ssh" {
+		m.status, m.statusErr = s.Name+" is local: test, deploy, start, stop and sync are for ssh servers", true
+		return m, nil
+	}
+	label := map[string]string{"t": "test", "D": "deploy", "s": "start", "x": "stop", "y": "sync"}[key] + " " + s.Name
+	cmd := m.start(label, func() tea.Msg {
+		var out strings.Builder
+		var err error
+		summary := ""
+		switch key {
+		case "t":
+			var checks []kit.Check
+			checks, err = kit.Test(s)
+			failed := 0
+			for _, c := range checks {
+				mark := "ok  "
+				if !c.OK {
+					mark, failed = "FAIL", failed+1
+				}
+				fmt.Fprintf(&out, "%s %-24s %s\n", mark, c.Name, c.Detail)
+			}
+			summary = fmt.Sprintf("%d of %d checks ok (o shows them)", len(checks)-failed, len(checks))
+			if err == nil && failed > 0 {
+				err = fmt.Errorf("%d checks failed (o shows them)", failed)
+			}
+		case "D":
+			var binary string
+			if binary, err = kit.LinuxBinary(); err == nil {
+				err = kit.Deploy(s, binary, &out)
+			}
+			summary = "deployed"
+		case "s":
+			var res string
+			res, err = kit.Start(s)
+			summary = res
+		case "x":
+			err = kit.Stop(s)
+			summary = "sensor stopped"
+		case "y":
+			err = kit.Sync(s, &out)
+			summary = lastLineOf(out.String())
+		}
+		return doneMsg{label: label, output: out.String(), summary: summary, err: err, reload: true}
+	})
+	return m, cmd
+}
+
+func lastLineOf(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
 }

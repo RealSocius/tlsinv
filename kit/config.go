@@ -20,10 +20,20 @@ type Connection struct {
 }
 
 type Server struct {
-	Name       string            `yaml:"name"`
-	Connection Connection        `yaml:"connection"`
-	Runs       string            `yaml:"runs"`
-	Hosts      map[string]string `yaml:"hosts,omitempty"`
+	Name       string     `yaml:"name"`
+	Connection Connection `yaml:"connection"`
+	// Runs is where the runs live on the server itself.
+	Runs    string            `yaml:"runs"`
+	Capture Capture           `yaml:"capture,omitempty"`
+	Hosts   map[string]string `yaml:"hosts,omitempty"`
+}
+
+// Capture is how 'tlsinv server start' runs the sensor on an ssh server.
+type Capture struct {
+	Interface string `yaml:"interface,omitempty"`
+	// Rotate is how often a pcap is closed and can be processed; it bounds
+	// how far processed data lags. The live view does not depend on it.
+	Rotate string `yaml:"rotate,omitempty"`
 }
 
 type Config struct {

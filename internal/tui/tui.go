@@ -260,7 +260,7 @@ func (m model) hints() string {
 	case m.help || m.showOutput:
 		return "any key closes"
 	case m.tab == tabServers:
-		return "↑/↓ server · ←/→ pane · n new · d delete · p/l/v/i step · a all steps · o output · tab next · ? help · q quit"
+		return "↑/↓ server · ←/→ pane · p/l/v/i/a steps · ssh: t test D deploy s start x stop y sync · n new · d delete · o output · ? help"
 	case m.tab == tabMap:
 		return "s live/processed · ↑/↓ scroll · tab next · ? help · q quit"
 	case m.tab == tabLive:

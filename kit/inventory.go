@@ -58,7 +58,7 @@ func Inventory(s *Server) ([]Host, error) {
 		Labels     []string `json:"labels"`
 		TalksTo    []string `json:"talks_to"`
 	}
-	err = query(s.Runs, `SELECT ip, ja4, count(*) AS handshakes,
+	err = query(s.DataDir(), `SELECT ip, ja4, count(*) AS handshakes,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
 			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS labels,
 			list(sni ORDER BY n DESC)[1:3] AS talks_to
@@ -123,7 +123,7 @@ func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
 		Label  string `json:"label"`
 		Cipher string `json:"cipher"`
 	}
-	err = query(s.Runs, `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run, dst, port,
+	err = query(s.DataDir(), `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run, dst, port,
 			coalesce(sni, '') AS sni, coalesce(ja4s, '') AS ja4s, coalesce(tls, '') AS tls,
 			coalesce(label, '') AS label, coalesce(cipher, '') AS cipher
 		FROM (`+from+`) WHERE `+where+` ORDER BY t DESC LIMIT 500`, &rows)
@@ -145,10 +145,7 @@ func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
 // runs of the server, with the oracle's label where a lab run has one. Empty
 // when nothing is processed yet.
 func handshakeSource(s *Server) (string, error) {
-	if s.Connection.Type != "local" {
-		return "", fmt.Errorf("%s: inventory over %s connections is not built yet; only local servers for now", s.Name, s.Connection.Type)
-	}
-	ssl, err := filepath.Glob(filepath.Join(s.Runs, "*", "derived", "ssl.parquet"))
+	ssl, err := filepath.Glob(filepath.Join(s.DataDir(), "*", "derived", "ssl.parquet"))
 	if err != nil || len(ssl) == 0 {
 		return "", err
 	}
@@ -159,7 +156,7 @@ func handshakeSource(s *Server) (string, error) {
 			server_name AS sni, ja4, ja4s, version AS tls, cipher
 		FROM read_parquet('*/derived/ssl.parquet', filename = 'run_path', union_by_name = true)
 		QUALIFY row_number() OVER (PARTITION BY run_path, "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p" ORDER BY ts) = 1`
-	labelled, err := filepath.Glob(filepath.Join(s.Runs, "*", "derived", "labelled.parquet"))
+	labelled, err := filepath.Glob(filepath.Join(s.DataDir(), "*", "derived", "labelled.parquet"))
 	if err != nil {
 		return "", err
 	}
@@ -204,7 +201,7 @@ func hostLess(a, b Host) bool {
 // machineNames maps addresses to the machine names lab runs record in
 // meta.json. A name given in the config still wins.
 func machineNames(s *Server) (map[string]string, error) {
-	metas, err := filepath.Glob(filepath.Join(s.Runs, "*", "meta.json"))
+	metas, err := filepath.Glob(filepath.Join(s.DataDir(), "*", "meta.json"))
 	if err != nil {
 		return nil, err
 	}

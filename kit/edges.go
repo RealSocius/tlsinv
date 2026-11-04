@@ -48,7 +48,7 @@ func Edges(cfg *Config, s *Server) ([]Edge, error) {
 	// A destination is its server name where the client sent one: services
 	// behind a CDN answer from many changing addresses, and grouping by address
 	// split one connection into many.
-	err = query(s.Runs, `SELECT ip, min(dst) AS dst, count(DISTINCT dst) AS addresses, coalesce(sni, '') AS sni, ja4, count(*) AS n,
+	err = query(s.DataDir(), `SELECT ip, min(dst) AS dst, count(DISTINCT dst) AS addresses, coalesce(sni, '') AS sni, ja4, count(*) AS n,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
 			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS processes,
 			strftime(min(min(t)) OVER (), '%Y-%m-%dT%H:%M:%SZ') AS earliest

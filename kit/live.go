@@ -1,12 +1,13 @@
 package kit
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,86 +41,134 @@ func NewLiveReader(s *Server) *LiveReader {
 	return &LiveReader{server: s, offsets: map[string]int64{}}
 }
 
+// liveLog is one live ssl.log of a recording run, relative to Server.Runs.
+type liveLog struct {
+	path string
+	size int64
+}
+
 // Poll returns the handshakes written since the last call, from every run of
 // the server that is still recording.
 func (lr *LiveReader) Poll() ([]LiveEvent, error) {
-	if lr.server.Connection.Type != "local" {
-		return nil, fmt.Errorf("%s: live over %s connections is not built yet", lr.server.Name, lr.server.Connection.Type)
-	}
-	logs, err := filepath.Glob(filepath.Join(lr.server.Runs, "*", "live", "ssl.log"))
+	logs, err := lr.list()
 	if err != nil {
 		return nil, err
 	}
-	shared, err := filepath.Glob(filepath.Join(lr.server.Runs, "*", "live", "*", "ssl.log"))
+	known, err := knownHosts(lr.server)
 	if err != nil {
 		return nil, err
-	}
-	names, err := machineNames(lr.server)
-	if err != nil {
-		return nil, err
-	}
-	name := func(addr string) string {
-		if n := lr.server.HostName(addr); n != addr {
-			return n
-		}
-		if n, ok := names[addr]; ok {
-			return n
-		}
-		return addr
 	}
 	var events []LiveEvent
-	for _, path := range append(logs, shared...) {
-		runDir := strings.SplitN(strings.TrimPrefix(path, lr.server.Runs+string(filepath.Separator)), string(filepath.Separator), 2)[0]
-		r := run.Run{Dir: filepath.Join(lr.server.Runs, runDir)}
-		if !r.Recording() {
+	for _, l := range logs {
+		if l.size < lr.offsets[l.path] {
+			lr.offsets[l.path] = 0
+		}
+		if l.size == lr.offsets[l.path] {
 			continue
 		}
-		sensor := filepath.Base(filepath.Dir(path))
-		if sensor == "live" {
-			sensor = ""
-		}
-		read, err := lr.read(path)
+		data, err := lr.read(l.path, lr.offsets[l.path], l.size)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range read {
-			e.Run, e.Sensor = r.ID(), sensor
-			e.FromName, e.ToName = name(e.From), name(e.To)
+		parsed, consumed, err := parseLive(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", l.path, err)
+		}
+		lr.offsets[l.path] += consumed
+		parts := strings.Split(l.path, "/")
+		runID, sensor := strings.SplitN(parts[0], "-", 2)[0], ""
+		if len(parts) == 4 {
+			sensor = parts[2]
+		}
+		for _, e := range parsed {
+			e.Run, e.Sensor = runID, sensor
+			e.FromName, e.ToName = nameOf(lr.server, known, e.From), nameOf(lr.server, known, e.To)
 			events = append(events, e)
 		}
 	}
 	return events, nil
 }
 
-// read returns the complete lines added since the last read. A file that
-// shrank was rewritten by a restarted sensor and is read from the start.
-func (lr *LiveReader) read(path string) ([]LiveEvent, error) {
-	f, err := os.Open(path)
+// list finds the live logs of recording runs: <run>/live/ssl.log for a site
+// run, <run>/live/<sensor>/ssl.log for a shared one.
+func (lr *LiveReader) list() ([]liveLog, error) {
+	s := lr.server
+	if s.Connection.Type == "ssh" {
+		out, err := s.conn().run("cd " + shellQuote(s.Runs) + ` && for d in *-*; do [ -f "$d/RECORDING" ] || continue
+			for f in "$d"/live/ssl.log "$d"/live/*/ssl.log; do [ -f "$f" ] && echo "$f $(stat -c %s "$f")"; done; done; true`)
+		if err != nil {
+			return nil, err
+		}
+		var logs []liveLog
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			path, size, ok := strings.Cut(line, " ")
+			if !ok {
+				continue
+			}
+			n, err := strconv.ParseInt(size, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("%s: listing live logs: %q", s.Name, line)
+			}
+			logs = append(logs, liveLog{path, n})
+		}
+		return logs, nil
+	}
+	var logs []liveLog
+	for _, pattern := range []string{"*/live/ssl.log", "*/live/*/ssl.log"} {
+		matches, err := filepath.Glob(filepath.Join(s.Runs, pattern))
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range matches {
+			rel, err := filepath.Rel(s.Runs, m)
+			if err != nil {
+				return nil, err
+			}
+			if !(run.Run{Dir: filepath.Join(s.Runs, strings.Split(rel, string(filepath.Separator))[0])}).Recording() {
+				continue
+			}
+			info, err := os.Stat(m)
+			if err != nil {
+				return nil, err
+			}
+			logs = append(logs, liveLog{filepath.ToSlash(rel), info.Size()})
+		}
+	}
+	return logs, nil
+}
+
+// read returns the bytes of a live log from offset up to size.
+func (lr *LiveReader) read(path string, offset, size int64) ([]byte, error) {
+	s := lr.server
+	if s.Connection.Type == "ssh" {
+		out, err := s.conn().run(fmt.Sprintf("tail -c +%d %s | head -c %d", offset+1, shellQuote(filepath.Join(s.Runs, path)), size-offset))
+		return []byte(out), err
+	}
+	f, err := os.Open(filepath.Join(s.Runs, path))
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	buf := make([]byte, size-offset)
+	_, err = f.ReadAt(buf, offset)
+	if err == io.EOF {
+		err = nil
 	}
-	if info.Size() < lr.offsets[path] {
-		lr.offsets[path] = 0
-	}
-	if _, err := f.Seek(lr.offsets[path], io.SeekStart); err != nil {
-		return nil, err
+	return buf, err
+}
+
+// parseLive reads Zeek's JSON lines and reports how many bytes it consumed:
+// a trailing line without newline is still being written and stays unread.
+func parseLive(data []byte) ([]LiveEvent, int64, error) {
+	end := bytes.LastIndexByte(data, '\n')
+	if end < 0 {
+		return nil, 0, nil
 	}
 	var events []LiveEvent
-	reader := bufio.NewReader(f)
-	for {
-		line, err := reader.ReadString('\n')
-		if err == io.EOF {
-			break
+	for _, line := range bytes.Split(data[:end], []byte("\n")) {
+		if len(line) == 0 {
+			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		lr.offsets[path] += int64(len(line))
 		var rec struct {
 			TS       float64 `json:"ts"`
 			From     string  `json:"id.orig_h"`
@@ -129,8 +178,8 @@ func (lr *LiveReader) read(path string) ([]LiveEvent, error) {
 			SNI      string  `json:"server_name"`
 			JA4      string  `json:"ja4"`
 		}
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return nil, 0, err
 		}
 		if rec.JA4 == "" {
 			continue
@@ -141,5 +190,5 @@ func (lr *LiveReader) read(path string) ([]LiveEvent, error) {
 			Port: rec.Port, SNI: rec.SNI, JA4: rec.JA4, Client: ParseJA4(rec.JA4),
 		})
 	}
-	return events, nil
+	return events, int64(end + 1), nil
 }

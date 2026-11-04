@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/RealSocius/tlsinv/evaluate"
 	"github.com/RealSocius/tlsinv/ingest"
@@ -53,10 +55,7 @@ var stepOutput = map[Step]string{
 }
 
 func Runs(s *Server) ([]RunInfo, error) {
-	if s.Connection.Type != "local" {
-		return nil, fmt.Errorf("%s: runs over %s connections are not built yet; only local servers for now", s.Name, s.Connection.Type)
-	}
-	root, err := filepath.Glob(filepath.Join(s.Runs, "*-*"))
+	root, err := filepath.Glob(filepath.Join(s.DataDir(), "*-*"))
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +65,7 @@ func Runs(s *Server) ([]RunInfo, error) {
 			continue
 		}
 		r := run.Run{Dir: root[i]}
-		pcaps, err := r.Pcaps()
+		pcaps, err := pcapCount(s, r)
 		if err != nil {
 			return nil, err
 		}
@@ -88,7 +87,7 @@ func Runs(s *Server) ([]RunInfo, error) {
 		case meta.Aborted != "":
 			state = StateAborted
 		}
-		infos = append(infos, RunInfo{Run: r, Pcaps: len(pcaps), State: state, Aborted: meta.Aborted, Done: done})
+		infos = append(infos, RunInfo{Run: r, Pcaps: pcaps, State: state, Aborted: meta.Aborted, Done: done})
 	}
 	return infos, nil
 }
@@ -96,6 +95,18 @@ func Runs(s *Server) ([]RunInfo, error) {
 // RunStep runs one pipeline step and returns what it printed. A site run
 // knows no machines, so integrity expects the hosts named for the server.
 func RunStep(s *Server, r run.Run, step Step) (string, error) {
+	var expected []string
+	if r.Profile() == "site" && step == StepIntegrity {
+		for ip := range s.Hosts {
+			expected = append(expected, ip)
+		}
+		if len(expected) == 0 {
+			return "", fmt.Errorf("name the hosts of %s first; integrity needs to know which hosts to expect", s.Name)
+		}
+	}
+	if s.Connection.Type == "ssh" {
+		return RemoteStep(s, r.ID(), step, expected...)
+	}
 	var out bytes.Buffer
 	var err error
 	switch step {
@@ -106,15 +117,6 @@ func RunStep(s *Server, r run.Run, step Step) (string, error) {
 	case StepVerify:
 		err = evaluate.Verify(r, &out)
 	case StepIntegrity:
-		var expected []string
-		if r.Profile() == "site" {
-			for ip := range s.Hosts {
-				expected = append(expected, ip)
-			}
-			if len(expected) == 0 {
-				return "", fmt.Errorf("name the hosts of %s first; integrity needs to know which hosts to expect", s.Name)
-			}
-		}
 		err = evaluate.Check(r, expected, &out)
 	default:
 		err = fmt.Errorf("unknown step %q", step)
@@ -138,4 +140,21 @@ func Summary(r run.Run, step Step) (string, error) {
 		return "", fmt.Errorf("unknown step %q", step)
 	}
 	return sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", q)
+}
+
+// pcapCount is the run's pcaps, counted on disk for a local server and taken
+// from the last sync for an ssh server, whose pcaps stay where they are.
+func pcapCount(s *Server, r run.Run) (int, error) {
+	if s.Connection.Type == "local" {
+		pcaps, err := r.Pcaps()
+		return len(pcaps), err
+	}
+	data, err := os.ReadFile(r.Path(pcapCountFile))
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(data)))
 }
