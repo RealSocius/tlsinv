@@ -94,7 +94,7 @@ func Runs(s *Server) ([]RunInfo, error) {
 
 // RunStep runs one pipeline step and returns what it printed. A site run
 // knows no machines, so integrity expects the hosts named for the server.
-func RunStep(s *Server, r run.Run, step Step) (string, error) {
+func RunStep(cfg *Config, s *Server, r run.Run, step Step) (string, error) {
 	var expected []string
 	if r.Profile() == "site" && step == StepIntegrity {
 		for ip := range s.Hosts {
@@ -105,7 +105,7 @@ func RunStep(s *Server, r run.Run, step Step) (string, error) {
 		}
 	}
 	if s.Connection.Type == "ssh" {
-		return RemoteStep(s, r.ID(), step, expected...)
+		return RemoteStep(cfg, s, r.ID(), step, expected...)
 	}
 	var out bytes.Buffer
 	var err error

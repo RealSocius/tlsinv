@@ -342,3 +342,34 @@ func sha256File(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// Completed drops the newest pcap of each sensor directory: while a run is
+// recording, that one is still being written.
+func Completed(pcaps []string) []string {
+	newest := map[string]string{}
+	for _, p := range pcaps {
+		if dir := filepath.Dir(p); p > newest[dir] {
+			newest[dir] = p
+		}
+	}
+	var done []string
+	for _, p := range pcaps {
+		if newest[filepath.Dir(p)] != p {
+			done = append(done, p)
+		}
+	}
+	return done
+}
+
+// SealCompleted seals the pcaps a recording run has finished, so they can be
+// copied off the capture host with their checksums.
+func (r Run) SealCompleted() (int, error) {
+	pcaps, err := r.Pcaps()
+	if err != nil {
+		return 0, err
+	}
+	if r.Recording() {
+		pcaps = Completed(pcaps)
+	}
+	return len(pcaps), r.Seal(pcaps...)
+}

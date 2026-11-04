@@ -124,7 +124,7 @@ func (m model) runSteps(steps []kit.Step) (tea.Model, tea.Cmd) {
 		var all strings.Builder
 		var summaries []string
 		for _, st := range steps {
-			out, err := kit.RunStep(s, r, st)
+			out, err := kit.RunStep(m.cfg, s, r, st)
 			fmt.Fprintf(&all, "── %s\n%s", st, out)
 			if err != nil {
 				return doneMsg{label: string(st) + " " + r.ID(), output: all.String(), err: fmt.Errorf("%w (o shows the output)", err), reload: true}
@@ -266,7 +266,7 @@ func (m model) serverAction(key string) (tea.Model, tea.Cmd) {
 			err = kit.Stop(s)
 			summary = "sensor stopped"
 		case "y":
-			err = kit.Sync(s, &out)
+			err = kit.Sync(m.cfg, s, &out)
 			summary = lastLineOf(out.String())
 		}
 		return doneMsg{label: label, output: out.String(), summary: summary, err: err, reload: true}

@@ -25,12 +25,14 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv version                        the commit this binary was built from
   tlsinv server test|deploy|start|stop|status|sync|remove <name>
                                         an ssh server from the config
-  tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>]
-                                        start the sensor: pcaps plus live Zeek
+  tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>] [--native]
+                                        start the sensor: pcaps plus live Zeek, or
+                                        with --native the host's tcpdump only
   tlsinv capture stop | status
   tlsinv oracle                         print one JSON line per connection (root)
   tlsinv run open <profile> <meta.json> open a run several sensors record into
   tlsinv run seal <run>                 seal it once recording is done
+  tlsinv run seal-completed <run>       seal the pcaps a recording run has finished
   tlsinv runs                           list runs
   tlsinv process <run>                  pcaps -> derived/ssl.parquet
   tlsinv label <run>                    join handshakes with oracle records
@@ -127,13 +129,14 @@ func captureCmd(args []string) error {
 		rotate := fs.Duration("rotate", capture.DefaultRotate, "close a pcap every interval")
 		into := fs.String("into", "", "record into this open run")
 		as := fs.String("as", "", "sensor name inside the run")
+		native := fs.Bool("native", false, "record with the host's tcpdump under systemd, without Docker")
 		if len(args) < 2 {
 			return fmt.Errorf("usage: tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>]")
 		}
 		if err := fs.Parse(args[2:]); err != nil {
 			return err
 		}
-		r, err := capture.Start(args[1], capture.Options{Into: *into, As: *as, Rotate: *rotate})
+		r, err := capture.Start(args[1], capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native})
 		if err == nil {
 			fmt.Println("run", r.Dir)
 		}
@@ -212,6 +215,16 @@ func runCmd(args []string) error {
 		r, err := run.Open(args[1], args[2])
 		if err == nil {
 			fmt.Println("run", r.Dir)
+		}
+		return err
+	case len(args) == 2 && args[0] == "seal-completed":
+		r, err := run.Resolve(args[1])
+		if err != nil {
+			return err
+		}
+		n, err := r.SealCompleted()
+		if err == nil {
+			fmt.Printf("%s: %d pcaps sealed\n", r.Dir, n)
 		}
 		return err
 	case len(args) == 2 && args[0] == "seal":
@@ -297,7 +310,7 @@ func serverCmd(args []string) error {
 		fmt.Println(out)
 		return err
 	case "sync":
-		return kit.Sync(s, os.Stdout)
+		return kit.Sync(cfg, s, os.Stdout)
 	case "remove":
 		return kit.Remove(s, os.Stdout)
 	default:

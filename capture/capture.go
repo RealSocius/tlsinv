@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/RealSocius/tlsinv/internal/docker"
@@ -21,7 +22,8 @@ type Meta struct {
 	Started     string   `json:"started"`
 	Interface   string   `json:"interface"`
 	Code        run.Code `json:"tlsinv"`
-	SensorImage string   `json:"sensor_image"`
+	SensorImage string   `json:"sensor_image,omitempty"`
+	Tcpdump     string   `json:"tcpdump,omitempty"`
 	Host        string   `json:"host"`
 	Kernel      string   `json:"kernel"`
 }
@@ -33,6 +35,9 @@ type Options struct {
 	As   string
 	// Rotate is how often a pcap is closed and can be processed.
 	Rotate time.Duration
+	// Native records with the host's tcpdump under systemd instead of the
+	// sensor container: no Docker, no live Zeek, nothing installed.
+	Native bool
 }
 
 // DefaultRotate matches the 5-minute delay decided for the field.
@@ -45,21 +50,32 @@ const (
 )
 
 func Start(iface string, opts Options) (run.Run, error) {
-	if docker.Exists(docker.Sensor) {
-		return run.Run{}, fmt.Errorf("%s exists already; run 'tlsinv capture stop' first", docker.Sensor)
+	if docker.Exists(docker.Sensor) || nativeActive() {
+		return run.Run{}, fmt.Errorf("a sensor is running already; run 'tlsinv capture stop' first")
 	}
 	if opts.Rotate < time.Second {
 		return run.Run{}, fmt.Errorf("rotation %s is too short", opts.Rotate)
 	}
-	image, err := docker.ImageID(docker.SensorImage)
-	if err != nil {
-		return run.Run{}, fmt.Errorf("sensor image missing, run 'tlsinv build': %w", err)
+	meta := Meta{Interface: iface}
+	if opts.Native {
+		version, err := sh.Line("", "tcpdump", "--version")
+		if err != nil {
+			return run.Run{}, fmt.Errorf("tcpdump: %w", err)
+		}
+		meta.Tcpdump = strings.SplitN(version, "\n", 2)[0]
+	} else {
+		image, err := docker.ImageID(docker.SensorImage)
+		if err != nil {
+			return run.Run{}, fmt.Errorf("sensor image missing, run 'tlsinv build': %w", err)
+		}
+		meta.SensorImage = image
 	}
 
 	var r run.Run
+	var err error
 	pcapDir, liveDir, owns := []string{"raw", "pcap"}, []string{"live"}, opts.Into == ""
 	if owns {
-		if r, err = newSiteRun(iface, image); err != nil {
+		if r, err = newSiteRun(meta); err != nil {
 			return r, err
 		}
 	} else {
@@ -78,6 +94,9 @@ func Start(iface string, opts Options) (run.Run, error) {
 		if err := os.MkdirAll(r.Path(dir...), 0o755); err != nil {
 			return r, err
 		}
+	}
+	if opts.Native {
+		return r, startNative(r, r.Path(pcapDir...), iface, opts.Rotate, owns)
 	}
 
 	// tcpdump: -s 0 full frames, a short snaplen would truncate the
@@ -98,7 +117,7 @@ exec tcpdump -i ` + iface + ` -s 0 -Z root -G ` + strconv.Itoa(int(opts.Rotate.S
 	return r, err
 }
 
-func newSiteRun(iface, image string) (run.Run, error) {
+func newSiteRun(meta Meta) (run.Run, error) {
 	code, err := run.CurrentCode()
 	if err != nil {
 		return run.Run{}, err
@@ -115,10 +134,8 @@ func newSiteRun(iface, image string) (run.Run, error) {
 	if err != nil {
 		return r, err
 	}
-	meta := Meta{
-		ID: r.ID(), Profile: "site", Started: time.Now().UTC().Format(time.RFC3339),
-		Interface: iface, Code: code, SensorImage: image, Host: host, Kernel: kernel,
-	}
+	meta.ID, meta.Profile, meta.Started = r.ID(), "site", time.Now().UTC().Format(time.RFC3339)
+	meta.Code, meta.Host, meta.Kernel = code, host, kernel
 	if err := r.WriteMeta(meta); err != nil {
 		return r, err
 	}
@@ -132,6 +149,9 @@ func newSiteRun(iface, image string) (run.Run, error) {
 // packet behind. A site run the sensor opened itself stops recording with it;
 // a shared run ends with 'tlsinv run seal'.
 func Stop() error {
+	if nativeActive() {
+		return stopNative()
+	}
 	dir, err := sh.Line("", "docker", "container", "inspect", "-f", `{{index .Config.Labels "`+labelRun+`"}}`, docker.Sensor)
 	if err != nil {
 		return err
@@ -153,6 +173,9 @@ func Stop() error {
 }
 
 func Status() (string, error) {
+	if nativeActive() {
+		return statusNative()
+	}
 	if !docker.Exists(docker.Sensor) {
 		return "not running", nil
 	}

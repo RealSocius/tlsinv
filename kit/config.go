@@ -26,6 +26,9 @@ type Server struct {
 	Runs    string            `yaml:"runs"`
 	Capture Capture           `yaml:"capture,omitempty"`
 	Hosts   map[string]string `yaml:"hosts,omitempty"`
+	// Processing names another server that processes this one's pcaps, for a
+	// capture host that should run nothing but tcpdump.
+	Processing string `yaml:"processing,omitempty"`
 }
 
 // Capture is how 'tlsinv server start' runs the sensor on an ssh server.
@@ -34,6 +37,8 @@ type Capture struct {
 	// Rotate is how often a pcap is closed and can be processed; it bounds
 	// how far processed data lags. The live view does not depend on it.
 	Rotate string `yaml:"rotate,omitempty"`
+	// Native records with the host's tcpdump instead of the sensor container.
+	Native bool `yaml:"native,omitempty"`
 }
 
 type Config struct {

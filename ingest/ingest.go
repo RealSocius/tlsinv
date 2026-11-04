@@ -31,7 +31,7 @@ func Process(r run.Run, out io.Writer) error {
 		return fmt.Errorf("%s: no pcaps", r.Dir)
 	}
 	if r.Recording() {
-		pcaps = completed(pcaps)
+		pcaps = run.Completed(pcaps)
 	}
 	if err := r.Seal(pcaps...); err != nil {
 		return err
@@ -179,22 +179,4 @@ func zeek(r run.Run, pcaps []string, progress io.Writer) error {
 		}
 	}
 	return nil
-}
-
-// completed drops the newest pcap of each sensor directory: while a run is
-// recording, that one is still being written.
-func completed(pcaps []string) []string {
-	newest := map[string]string{}
-	for _, p := range pcaps {
-		if dir := filepath.Dir(p); p > newest[dir] {
-			newest[dir] = p
-		}
-	}
-	var done []string
-	for _, p := range pcaps {
-		if newest[filepath.Dir(p)] != p {
-			done = append(done, p)
-		}
-	}
-	return done
 }

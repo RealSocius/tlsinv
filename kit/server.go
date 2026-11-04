@@ -73,17 +73,29 @@ func Test(s *Server) ([]Check, error) {
 		return nil, err
 	}
 	c := s.conn()
-	checks := []struct{ name, script string }{
+	type check struct{ name, script string }
+	checks := []check{
 		{"reachable", "hostname; uname -m"},
 		{"sudo without password", "sudo -n true && echo yes"},
-		{"docker", "sudo -n docker info --format '{{.ServerVersion}}'"},
-		{"interface " + s.Capture.Interface, "ip -br link show " + shellQuote(s.Capture.Interface)},
 		{"disk", "p=" + shellQuote(s.Runs) + `; while [ ! -e "$p" ]; do p=$(dirname "$p"); done; df -h "$p" | tail -1 | awk '{print $4 " free of " $2 " at " $6}'`},
-		{"internet (image build)", "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/"},
 		{"tlsinv", remoteBinary + " version"},
-		{"duckdb", remoteDir + "/duckdb --version"},
-		{"sensor image", "sudo -n docker image inspect tlsinv-sensor --format '{{.Id}}'"},
-		{"sensor", "sudo -n " + remoteBinary + " capture status"},
+	}
+	if s.Capture.Interface != "" {
+		checks = append(checks, check{"interface " + s.Capture.Interface, "ip -br link show " + shellQuote(s.Capture.Interface)})
+	}
+	if s.Capture.Native {
+		checks = append(checks,
+			check{"tcpdump", "tcpdump --version 2>&1 | head -1"},
+			check{"systemd-run", "systemd-run --version | head -1"})
+	} else {
+		checks = append(checks,
+			check{"docker", "sudo -n docker info --format '{{.ServerVersion}}'"},
+			check{"internet (image build)", "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/"},
+			check{"duckdb", remoteDir + "/duckdb --version"},
+			check{"sensor image", "sudo -n docker image inspect tlsinv-sensor --format '{{.Id}}'"})
+	}
+	if s.Capture.Interface != "" {
+		checks = append(checks, check{"sensor", "sudo -n " + remoteBinary + " capture status"})
 	}
 	// One connection for all checks: each runs in its own subshell, and its
 	// exit code and output come back framed by markers.
@@ -143,6 +155,10 @@ func Deploy(s *Server, binary string, progress io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(progress, "installed", strings.TrimSpace(version))
+	if s.Capture.Native {
+		fmt.Fprintln(progress, "native capture host: tcpdump records, processing happens on", s.Processing)
+		return nil
+	}
 	if _, err := c.run(remoteDir + "/duckdb --version"); err != nil {
 		local, err := duckdbBinary(progress)
 		if err != nil {
@@ -179,7 +195,11 @@ func Start(s *Server) (string, error) {
 	if rotate == "" {
 		rotate = "5m"
 	}
-	out, err := s.conn().run(s.sudo(remoteBinary + " capture start " + shellQuote(s.Capture.Interface) + " --rotate " + shellQuote(rotate)))
+	native := ""
+	if s.Capture.Native {
+		native = " --native"
+	}
+	out, err := s.conn().run(s.sudo(remoteBinary + " capture start " + shellQuote(s.Capture.Interface) + " --rotate " + shellQuote(rotate) + native))
 	return strings.TrimSpace(out), err
 }
 
@@ -199,17 +219,38 @@ func Status(s *Server) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// RemoteStep runs one pipeline step on the server and refreshes the cache.
-func RemoteStep(s *Server, runID string, step Step, args ...string) (string, error) {
+// RemoteStep runs one pipeline step where the server's runs are processed,
+// then refreshes the cache.
+func RemoteStep(cfg *Config, s *Server, runID string, step Step, args ...string) (string, error) {
+	where, err := cfg.processor(s)
+	if err != nil {
+		return "", err
+	}
 	quoted := make([]string, len(args))
 	for i, a := range args {
 		quoted[i] = shellQuote(a)
 	}
-	out, err := s.conn().run(s.sudo(remoteBinary + " " + string(step) + " " + shellQuote(runID) + " " + strings.Join(quoted, " ")))
+	out, err := where.conn().run(where.sudo(remoteBinary + " " + string(step) + " " + shellQuote(runID) + " " + strings.Join(quoted, " ")))
 	if err != nil {
 		return out, err
 	}
-	return out, Sync(s, io.Discard)
+	return out, Sync(cfg, s, io.Discard)
+}
+
+// processor is the server that processes s's pcaps: s itself, or the one it
+// names under processing.
+func (c *Config) processor(s *Server) (*Server, error) {
+	if s.Processing == "" {
+		return s, nil
+	}
+	p, err := c.Server(s.Processing)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.requireSSH("processing"); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // cached is what a sync copies from each run: enough to evaluate and show
@@ -217,12 +258,27 @@ func RemoteStep(s *Server, runID string, step Step, args ...string) (string, err
 var cached = []string{"meta.json", "RECORDING", "derived/ssl.parquet", "derived/labelled.parquet",
 	"derived/ja4_verify.parquet", "derived/per_host_day.parquet", "derived/gaps.parquet", "derived/provenance.json"}
 
-// Sync processes new pcaps on the server and copies each run's meta.json
-// and derived tables into the local cache.
-func Sync(s *Server, progress io.Writer) error {
+// Sync processes new pcaps and copies each run's meta.json and derived
+// tables into the local cache. A capture host with a processing server first
+// has its completed pcaps sealed and copied there.
+func Sync(cfg *Config, s *Server, progress io.Writer) error {
 	if err := s.requireSSH("sync"); err != nil {
 		return err
 	}
+	where, err := cfg.processor(s)
+	if err != nil {
+		return err
+	}
+	if where != s {
+		if err := relay(s, where, progress); err != nil {
+			return err
+		}
+	}
+	return processAndCache(where, s.DataDir(), progress)
+}
+
+// processAndCache processes on s and caches its runs' tables in dir.
+func processAndCache(s *Server, dir string, progress io.Writer) error {
 	c := s.conn()
 	fmt.Fprintln(progress, "processing on", s.Name)
 	// A run without pcaps (an aborted start) has nothing to process; any
@@ -233,7 +289,6 @@ func Sync(s *Server, progress io.Writer) error {
 		done; exit $failed`); err != nil {
 		return fmt.Errorf("processing on %s failed: %s", s.Name, strings.TrimSpace(out))
 	}
-	dir := s.DataDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

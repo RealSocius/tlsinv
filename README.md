@@ -106,6 +106,25 @@ tlsinv server remove hv-nonprod   # sensor, images, binaries; the runs stay
 
 Raw pcaps never leave the server: processing and verification run there, and
 the laptop keeps only `meta.json` and `derived/` in `~/.cache/tlsinv/<server>`.
+
+A capture host that should run nothing but tcpdump (a hypervisor carrying
+other machines' network, say) records natively and leaves processing to
+another server:
+
+```yaml
+  - name: hv-nonprod
+    connection: { type: ssh, target: H-hypervisor }
+    runs: /var/lib/tlsinv/runs
+    capture: { interface: br-main, rotate: 5m, native: true }
+    processing: tools          # another server with Docker
+```
+
+There tcpdump runs as a transient systemd unit, restarted after a crash and
+gone when stopped; nothing is installed besides the tlsinv binary. On sync the
+capture host seals its completed pcaps, the laptop streams whatever the
+processing server lacks without storing it, and the processing server checks
+every copy against the capture host's checksums before processing. Such a host
+has no live view; its data lags by the rotation interval.
 The TUI does the same with `t`, `D`, `s`, `x`, `y` on the Servers tab, and its
 Live tab reads the server's live log over the same connection.
 
