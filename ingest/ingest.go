@@ -125,8 +125,12 @@ func zeek(r run.Run, pcaps []string, progress io.Writer) error {
 	if err := os.WriteFile(filepath.Join(work, "list"), []byte(list.String()), 0o644); err != nil {
 		return err
 	}
+	workers, err := docker.Workers()
+	if err != nil {
+		return err
+	}
 	_, err = sh.Out("", nil, "docker", "run", "--rm", "-v", r.Dir+":/run:ro", "-v", work+":/work",
-		docker.SensorImage, "sh", "-c", `xargs -P "$(nproc)" -n 2 sh -c '
+		docker.SensorImage, "sh", "-c", `xargs -P `+workers+` -n 2 sh -c '
 			d="/work/$2"; mkdir -p "$d" && cd "$d"
 			tcpdump -r "/run/$1" -w clean.pcap 2>tcpdump.err
 			zeek -C -r clean.pcap local LogAscii::use_json=T >/dev/null 2>zeek.err; echo $? > exit

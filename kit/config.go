@@ -29,6 +29,9 @@ type Server struct {
 	// Processing names another server that processes this one's pcaps, for a
 	// capture host that should run nothing but tcpdump.
 	Processing string `yaml:"processing,omitempty"`
+	// Workers caps how many pcaps the server processes at once; zero means
+	// all its cores.
+	Workers int `yaml:"workers,omitempty"`
 }
 
 // Capture is how 'tlsinv server start' runs the sensor on an ssh server.

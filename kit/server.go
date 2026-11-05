@@ -56,7 +56,11 @@ func (s *Server) requireSSH(action string) error {
 // sudo prefixes a command to run as root on the server with the runs
 // directory set, so every remote tlsinv call sees the same runs.
 func (s *Server) sudo(command string) string {
-	return "sudo -n env TLSINV_RUNS=" + shellQuote(s.Runs) + " PATH=" + remoteDir + ":/usr/sbin:/usr/bin:/sbin:/bin " + command
+	env := "TLSINV_RUNS=" + shellQuote(s.Runs) + " PATH=" + remoteDir + ":/usr/sbin:/usr/bin:/sbin:/bin"
+	if s.Workers > 0 {
+		env += fmt.Sprintf(" TLSINV_WORKERS=%d", s.Workers)
+	}
+	return "sudo -n env " + env + " " + command
 }
 
 // Check is one finding of Test.

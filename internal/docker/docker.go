@@ -2,10 +2,12 @@
 package docker
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 
 	"github.com/RealSocius/tlsinv"
 	"github.com/RealSocius/tlsinv/internal/sh"
@@ -56,4 +58,18 @@ func Exists(container string) bool {
 func Running(container string) bool {
 	state, err := sh.Line("", "docker", "container", "inspect", "-f", "{{.State.Running}}", container)
 	return err == nil && state == "true"
+}
+
+// Workers is how many pcaps are processed at once: $TLSINV_WORKERS, or all
+// cores. A host that carries other machines, such as a hypervisor, sets a
+// small number so processing does not take their CPU.
+func Workers() (string, error) {
+	v := os.Getenv("TLSINV_WORKERS")
+	if v == "" {
+		return `"$(nproc)"`, nil
+	}
+	if n, err := strconv.Atoi(v); err != nil || n < 1 {
+		return "", fmt.Errorf("TLSINV_WORKERS=%q: use a whole number of at least 1", v)
+	}
+	return v, nil
 }

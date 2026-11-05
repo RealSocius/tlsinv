@@ -167,8 +167,12 @@ func references(r run.Run, pcaps []string) error {
 	if err := os.WriteFile(work+"/list", []byte(list.String()), 0o644); err != nil {
 		return err
 	}
+	workers, err := docker.Workers()
+	if err != nil {
+		return err
+	}
 	_, err = sh.Out("", nil, "docker", "run", "--rm", "--entrypoint", "sh", "-v", r.Dir+":/run:ro", "-v", work+":/work",
-		docker.VerifyImage, "-c", `xargs -P "$(nproc)" -n 2 sh -c '
+		docker.VerifyImage, "-c", `xargs -P `+workers+` -n 2 sh -c '
 			python3 /ja4/ja4.py "/run/$1" -J --ja4 > "/work/$2.json" 2> "/work/$2.err"; echo $? > "/work/$2.exit"' _ < /work/list`)
 	if err != nil {
 		return err
