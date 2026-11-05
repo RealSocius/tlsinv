@@ -308,13 +308,13 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 	}
 	var find []string
 	for _, f := range cached {
-		find = append(find, "-path ./*/"+f)
+		find = append(find, "-path "+shellQuote("./*/"+f))
 	}
 	// One stream of "<size> <path>" lines, each followed by exactly that many
 	// bytes. tar would do, but GNU tar fails with ENOSYS on some files under
 	// newer kernels where stat and cat do not.
-	script := "cd " + shellQuote(s.Runs) + " && find . -mindepth 2 -maxdepth 3 \\( " + strings.Join(find, " -o ") +
-		` \) -type f | while read -r f; do echo "$(stat -c %s "$f") $f"; cat "$f"; done`
+	script := "cd " + shellQuote(s.Runs) + " && files=$(find . -mindepth 2 -maxdepth 3 \\( " + strings.Join(find, " -o ") +
+		` \) -type f) && printf '%s\n' "$files" | while read -r f; do [ -n "$f" ] || continue; echo "$(stat -c %s "$f") $f"; cat "$f"; done`
 	files := 0
 	err = c.stream(script, func(r io.Reader) error {
 		br := bufio.NewReader(r)
