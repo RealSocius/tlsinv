@@ -271,6 +271,13 @@ func (r Run) Verify() ([]string, error) {
 	return bad, scanner.Err()
 }
 
+// SetDerivedAside renames derived/ to derived.replaced-<UTC>/, so a rebuild
+// starts empty and the tables it replaces stay available for comparison.
+func (r Run) SetDerivedAside() (string, error) {
+	kept := r.Path("derived.replaced-" + time.Now().UTC().Format(idLayout))
+	return kept, os.Rename(r.Path("derived"), kept)
+}
+
 func (r Run) RequireDerived() error {
 	if _, err := os.Stat(r.Path("derived", "ssl.parquet")); err != nil {
 		return fmt.Errorf("%s: no derived/ssl.parquet, run 'tlsinv process' first", r.Dir)

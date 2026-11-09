@@ -128,7 +128,7 @@ func liveTarget(e LiveEvent) string {
 }
 
 // Source is one calling host, or a fleet: hosts that make exactly the same
-// calls with the same fingerprints, such as 22 preview machines of one image.
+// calls with the same fingerprints, such as many machines of one image.
 // Its Edges are per target and fingerprint, summed over Members.
 type Source struct {
 	Name     string
@@ -193,7 +193,7 @@ func Sources(edges []LiveEdge) []Source {
 }
 
 // fleetName is the members' common prefix with a star, such as
-// "test-preview-* (22)", or the first member and how many more.
+// "web-* (22)", or the first member and how many more.
 func fleetName(members []string) string {
 	if len(members) == 1 {
 		return members[0]

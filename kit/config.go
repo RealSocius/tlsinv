@@ -47,7 +47,7 @@ type Capture struct {
 	Sample *PcapSample `yaml:"sample,omitempty"`
 	// Networks are Docker networks recorded on their bridges, one sensor
 	// each, in addition to Interface; a pattern such as
-	// net-deploy-* follows a blue/green slot.
+	// app_default_* follows a blue/green slot.
 	Networks []string `yaml:"networks,omitempty"`
 	// Oracle records alongside which process opened each connection.
 	Oracle bool `yaml:"oracle,omitempty"`

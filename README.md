@@ -89,19 +89,19 @@ sharing apply.
 
 ```yaml
 servers:
-  - name: hv-nonprod
+  - name: hv-01
     connection: { type: ssh, target: H-hypervisor }
     runs: /var/lib/tlsinv/runs
     capture: { interface: br0, rotate: 5m }
 ```
 
 ```sh
-tlsinv server test hv-nonprod     # read-only: sudo, docker, interface, disk, internet
-tlsinv server deploy hv-nonprod   # /opt/tlsinv: tlsinv, pinned duckdb; builds the sensor image
-tlsinv server start hv-nonprod    # sensor on the interface, a new site run
-tlsinv server sync hv-nonprod     # processes there, copies meta.json and derived/ here
-tlsinv server stop hv-nonprod
-tlsinv server remove hv-nonprod   # sensor, images, binaries; the runs stay
+tlsinv server test hv-01     # read-only: sudo, docker, interface, disk, internet
+tlsinv server deploy hv-01   # /opt/tlsinv: tlsinv, pinned duckdb; builds the sensor image
+tlsinv server start hv-01    # sensor on the interface, a new site run
+tlsinv server sync hv-01     # processes there, copies meta.json and derived/ here
+tlsinv server stop hv-01
+tlsinv server remove hv-01   # sensor, images, binaries; the runs stay
 ```
 
 Raw data never leaves the server: processing and verification run there, and
@@ -111,7 +111,7 @@ Full pcaps of a busy bridge do not fit on a disk for weeks, so a field sensor
 records them in windows and Zeek's records cover the rest:
 
 ```yaml
-    capture: { interface: br-main, rotate: 5m, sample: { every: 1h, for: 5m } }
+    capture: { interface: br0, rotate: 5m, sample: { every: 1h, for: 5m } }
 ```
 
 `tlsinv verify` then recomputes the JA4 of every handshake in the windows and
@@ -122,11 +122,11 @@ other machines' network, say) records natively and leaves processing to
 another server:
 
 ```yaml
-  - name: hv-nonprod
+  - name: hv-01
     connection: { type: ssh, target: H-hypervisor }
     runs: /var/lib/tlsinv/runs
-    capture: { interface: br-main, rotate: 5m, native: true }
-    processing: tools          # another server with Docker
+    capture: { interface: br0, rotate: 5m, native: true }
+    processing: tools-1           # another server with Docker
 ```
 
 There tcpdump runs as a transient systemd unit, restarted after a crash and

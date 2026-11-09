@@ -41,7 +41,7 @@ func newServerForm() serverForm {
 		return field{label: label, help: help, input: in}
 	}
 	return serverForm{fields: []field{
-		mk("Name", "how the server is shown, e.g. lab or hv-nonprod", ""),
+		mk("Name", "how the server is shown, e.g. lab or hv-01", ""),
 		mk("Connection", "local (a runs directory here) or ssh", "local"),
 		mk("SSH target", "host from ~/.ssh/config; empty for local", ""),
 		mk("Runs directory", "where its runs live on the server, e.g. /var/lib/tlsinv/runs", ""),

@@ -39,7 +39,8 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv run seal <run>                 seal it once recording is done
   tlsinv run seal-completed <run>       seal the pcaps a recording run has finished
   tlsinv runs                           list runs
-  tlsinv process <run>                  records, pcaps -> derived/ssl.parquet
+  tlsinv process [--rebuild] <run>      records, pcaps -> derived/ssl.parquet;
+                                        --rebuild keeps the old derived/ aside
   tlsinv label <run>                    join handshakes with oracle records
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
@@ -102,6 +103,10 @@ func dispatch(args []string) error {
 		}
 		return graph(*format)
 	case "process", "label", "verify", "integrity":
+		rebuild := args[0] == "process" && len(args) > 1 && args[1] == "--rebuild"
+		if rebuild {
+			args = append(args[:1], args[2:]...)
+		}
 		if len(args) < 2 {
 			return fmt.Errorf("usage: tlsinv %s <run>", args[0])
 		}
@@ -111,6 +116,13 @@ func dispatch(args []string) error {
 		}
 		switch args[0] {
 		case "process":
+			if rebuild {
+				kept, err := r.SetDerivedAside()
+				if err != nil {
+					return err
+				}
+				fmt.Println("kept the previous derived/ as", kept)
+			}
 			err := ingest.Process(r, os.Stdout)
 			if errors.Is(err, ingest.ErrNothingCompleted) {
 				fmt.Println(err)

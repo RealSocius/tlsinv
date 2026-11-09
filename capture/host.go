@@ -76,7 +76,7 @@ func StartAll(specs []string, opts Options, oracle bool) (run.Run, error) {
 }
 
 // resolveNetwork finds the one Docker network matching pattern, such as
-// net-deploy-* for whichever blue/green slot is live, and its
+// app_default_* for whichever blue/green slot is live, and its
 // bridge.
 func resolveNetwork(pattern string) (name, bridge string, err error) {
 	out, err := sh.Out("", nil, "docker", "network", "ls", "--filter", "driver=bridge", "--format", "{{.Name}}")
