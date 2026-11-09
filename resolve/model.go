@@ -117,10 +117,11 @@ func gainRatio(obs []Obs, f int) float64 {
 	}
 	n := float64(len(obs))
 	conditional, split := 0.0, 0.0
-	for _, classes := range byValue {
+	for _, v := range sortedKeys(byValue) {
+		classes := byValue[v]
 		nv := 0.0
-		for _, c := range classes {
-			nv += c
+		for _, k := range sortedKeys(classes) {
+			nv += classes[k]
 		}
 		conditional += nv / n * entropy(classes, nv)
 		split -= nv / n * math.Log2(nv/n)
@@ -133,8 +134,8 @@ func gainRatio(obs []Obs, f int) float64 {
 
 func entropy(counts map[string]float64, n float64) float64 {
 	h := 0.0
-	for _, c := range counts {
-		if c > 0 {
+	for _, k := range sortedKeys(counts) {
+		if c := counts[k]; c > 0 {
 			h -= c / n * math.Log2(c/n)
 		}
 	}
@@ -180,6 +181,17 @@ func SelectAlpha(fit []Obs, feats []int, weighted bool) (best float64, scores ma
 		}
 	}
 	return best, scores, unscored, nil
+}
+
+// sortedKeys gives a fixed summation order, so results do not depend on map
+// iteration and repeat to the last bit.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func logProbOf(p Prediction, c string) (float64, bool) {

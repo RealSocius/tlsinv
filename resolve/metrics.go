@@ -190,7 +190,8 @@ func MacroPR(s []Scored) (precision, recall float64) {
 			tp[x.True]++
 		}
 	}
-	for c, n := range actual {
+	for _, c := range sortedKeys(actual) {
+		n := actual[c]
 		recall += tp[c] / n
 		if predicted[c] > 0 {
 			precision += tp[c] / predicted[c]

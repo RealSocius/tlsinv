@@ -180,12 +180,15 @@ func fitAndPredict(name string, fit, cal, test []Obs, feats []int, fixedAlpha fl
 	return calPred, testPred, about, nil
 }
 
+// pointMetrics are the statistics reported without an interval; the
+// headline ones, ECE with 15 bins among them, come from bootstrapped.
 func pointMetrics(s []Scored) map[string]float64 {
 	out := map[string]float64{"n": float64(len(s))}
 	for _, m := range eceBins {
-		out[fmt.Sprintf("ece_width_%d", m)] = ECE(EqualWidth(s, m))
+		if m != 15 {
+			out[fmt.Sprintf("ece_width_%d", m)] = ECE(EqualWidth(s, m))
+		}
 	}
-	out["ece_mass_15"] = ECE(EqualMass(s, 15))
 	d := Decompose(s, EqualWidth(s, 15))
 	out["brier_reliability"], out["brier_resolution"], out["brier_uncertainty"], out["brier_within"] = d.Reliability, d.Resolution, d.Uncertainty, d.Within
 	out["precision_macro"], out["recall_macro"] = MacroPR(s)
