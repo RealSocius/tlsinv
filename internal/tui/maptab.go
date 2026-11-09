@@ -29,14 +29,7 @@ func (v mapView) key(m model, key string) model {
 // otherwise or when chosen.
 func (m model) mapEdges() ([]kit.Edge, string) {
 	if !m.mapv.processed {
-		_, groups := m.liveEdges()
-		var live []kit.Edge
-		for _, g := range groups {
-			for _, e := range g {
-				live = append(live, e.Edge)
-			}
-		}
-		if len(live) > 0 {
+		if live := m.liveMapEdges(); len(live) > 0 {
 			kit.SortEdges(m.cfg, live)
 			return live, "live, last minute"
 		}

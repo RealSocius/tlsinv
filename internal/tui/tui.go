@@ -118,7 +118,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.pollLive(), liveTickCmd(msg.gen))
 	case livePollMsg:
 		if msg.gen == m.live.gen {
-			m.live.add(msg)
+			m.live.add(m.cfg, msg)
 		}
 		return m, nil
 	case tea.KeyPressMsg:
