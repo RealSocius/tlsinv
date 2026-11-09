@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -107,7 +108,12 @@ func dispatch(args []string) error {
 		}
 		switch args[0] {
 		case "process":
-			return ingest.Process(r, os.Stdout)
+			err := ingest.Process(r, os.Stdout)
+			if errors.Is(err, ingest.ErrNothingCompleted) {
+				fmt.Println(err)
+				return nil
+			}
+			return err
 		case "label":
 			return evaluate.Label(r, os.Stdout)
 		case "verify":

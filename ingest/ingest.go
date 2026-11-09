@@ -7,6 +7,7 @@ package ingest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,9 @@ import (
 	"github.com/RealSocius/tlsinv/internal/sh"
 	"github.com/RealSocius/tlsinv/run"
 )
+
+// ErrNothingCompleted is a recording run before its first rotation.
+var ErrNothingCompleted = errors.New("nothing completed yet, the first file closes after one rotation")
 
 type provenance struct {
 	Image    string   `json:"image"`
@@ -38,6 +42,9 @@ func Process(r run.Run, out io.Writer) error {
 	}
 	if r.Recording() {
 		pcaps = run.Completed(pcaps)
+	}
+	if len(pcaps) == 0 && len(records) == 0 {
+		return fmt.Errorf("%s: %w", r.Dir, ErrNothingCompleted)
 	}
 	if err := r.Seal(append(pcaps, records...)...); err != nil {
 		return err

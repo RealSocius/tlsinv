@@ -2,7 +2,9 @@ package kit
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -157,4 +159,30 @@ func pcapCount(s *Server, r run.Run) (int, error) {
 		return 0, err
 	}
 	return strconv.Atoi(strings.TrimSpace(string(data)))
+}
+
+// Refresh brings a server's processed data up to date: an ssh server syncs,
+// a local one processes the runs still recording.
+func Refresh(cfg *Config, s *Server, progress io.Writer) error {
+	if s.Connection.Type == "ssh" {
+		return Sync(cfg, s, progress)
+	}
+	runs, err := Runs(s)
+	if err != nil {
+		return err
+	}
+	for _, ri := range runs {
+		if ri.State != StateRecording {
+			continue
+		}
+		out, err := RunStep(cfg, s, ri.Run, StepProcess)
+		fmt.Fprint(progress, out)
+		if errors.Is(err, ingest.ErrNothingCompleted) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", ri.ID(), err)
+		}
+	}
+	return nil
 }

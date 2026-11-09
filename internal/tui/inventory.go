@@ -2,12 +2,14 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/RealSocius/tlsinv/capture"
 	"github.com/RealSocius/tlsinv/kit"
 )
 
@@ -22,9 +24,14 @@ type inventoryView struct {
 	live      bool
 	liveGen   int
 	loadedAt  time.Time
-	recent    []kit.Handshake
-	recentFor string
-	recentErr error
+	// refreshing is the server being synced or processed, one at a time;
+	// refreshed and refreshErr are per server.
+	refreshing string
+	refreshed  map[string]time.Time
+	refreshErr map[string]error
+	recent     []kit.Handshake
+	recentFor  string
+	recentErr  error
 }
 
 type inventoryMsg struct {
@@ -40,8 +47,49 @@ type handshakesMsg struct {
 
 type liveTickMsg struct{ gen int }
 
+type refreshMsg struct {
+	server string
+	err    error
+}
+
 func newInventoryView() inventoryView {
-	return inventoryView{edges: map[string][]kit.Edge{}, errs: map[string]error{}}
+	return inventoryView{edges: map[string][]kit.Edge{}, errs: map[string]error{}, live: true,
+		refreshed: map[string]time.Time{}, refreshErr: map[string]error{}}
+}
+
+// refreshDue starts bringing the next server up to date whose last refresh is
+// a rotation old: by then its sensor has closed new files.
+func (m model) refreshDue() (model, tea.Cmd) {
+	if !m.inventory.live || m.inventory.refreshing != "" {
+		return m, nil
+	}
+	for i := range m.cfg.Servers {
+		s := m.cfg.Servers[i]
+		rotate, err := time.ParseDuration(s.Capture.Rotate)
+		if err != nil {
+			rotate = capture.DefaultRotate
+		}
+		if time.Since(m.inventory.refreshed[s.Name]) < rotate {
+			continue
+		}
+		m.inventory.refreshing = s.Name
+		cfg := m.cfg
+		return m, func() tea.Msg {
+			return refreshMsg{server: s.Name, err: kit.Refresh(cfg, &s, io.Discard)}
+		}
+	}
+	return m, nil
+}
+
+// liveEdgesOf are the live edges of one server.
+func (m model) liveEdgesOf(server string) []kit.LiveEdge {
+	var edges []kit.LiveEdge
+	for _, e := range m.live.edges.Edges(m.cfg, time.Now()) {
+		if e.Server == server {
+			edges = append(edges, e)
+		}
+	}
+	return edges
 }
 
 func (m model) loadInventory() tea.Cmd {
@@ -70,10 +118,17 @@ type invHost struct {
 	out, in          []kit.Edge
 }
 
-func (v inventoryView) hosts(servers []kit.Server) []invHost {
+// hosts are the hosts of every server from its processed runs and, with
+// live on, the live edges not processed yet.
+func (m model) hosts() []invHost {
+	v := m.inventory
 	var list []invHost
 	needle := strings.ToLower(v.filter)
-	for _, s := range servers {
+	for _, s := range m.cfg.Servers {
+		edges := v.edges[s.Name]
+		if v.live {
+			edges = kit.MergeLive(m.cfg, edges, m.liveEdgesOf(s.Name))
+		}
 		byIP := map[string]*invHost{}
 		get := func(ip, name string) *invHost {
 			if h, ok := byIP[ip]; ok {
@@ -82,7 +137,7 @@ func (v inventoryView) hosts(servers []kit.Server) []invHost {
 			byIP[ip] = &invHost{server: s.Name, ip: ip, name: name}
 			return byIP[ip]
 		}
-		for _, e := range v.edges[s.Name] {
+		for _, e := range edges {
 			get(e.From, e.FromName).out = append(get(e.From, e.FromName).out, e)
 			if e.Internal {
 				get(e.To, e.ToName).in = append(get(e.To, e.ToName).in, e)
@@ -136,7 +191,7 @@ func (m model) items(h invHost) []invItem {
 }
 
 func (v inventoryView) key(m model, key string) (tea.Model, tea.Cmd) {
-	hosts := v.hosts(m.cfg.Servers)
+	hosts := m.hosts()
 	switch key {
 	case "left", "h", "esc":
 		m.inventory.focus = max(0, m.inventory.focus-1)
@@ -174,10 +229,11 @@ func (v inventoryView) key(m model, key string) (tea.Model, tea.Cmd) {
 		m.inventory.live = !m.inventory.live
 		m.inventory.liveGen++
 		if m.inventory.live {
-			m.status, m.statusErr = "re-reading the processed runs every minute", false
-			return m, tea.Batch(m.loadInventory(), liveTick(m.inventory.liveGen))
+			m.status, m.statusErr = "live: live connections plus a sync every rotation", false
+			m, cmd := m.refreshDue()
+			return m, tea.Batch(m.loadInventory(), liveTick(m.inventory.liveGen), cmd)
 		}
-		m.status = "re-reading off"
+		m.status = "live off: processed runs only"
 	case "R":
 		return m, m.loadInventory()
 	}
@@ -231,7 +287,7 @@ func (m model) nextItem(by int) int {
 
 // selected is the host and the connection under the cursor, if any.
 func (m model) selected() (invHost, *invItem, bool) {
-	hosts := m.inventory.hosts(m.cfg.Servers)
+	hosts := m.hosts()
 	if len(hosts) == 0 {
 		return invHost{}, nil, false
 	}
@@ -249,7 +305,7 @@ func edgeKey(e kit.Edge) string { return e.Server + "|" + e.From + "|" + e.To + 
 // loadRecent fetches the handshakes behind the selected connection.
 func (m model) loadRecent() tea.Cmd {
 	_, it, ok := m.selected()
-	if !ok || it == nil || it.kind == itemHeading || edgeKey(it.edge) == m.inventory.recentFor {
+	if !ok || it == nil || it.kind == itemHeading || it.edge.Live || edgeKey(it.edge) == m.inventory.recentFor {
 		return nil
 	}
 	s, err := m.cfg.Server(it.edge.Server)
@@ -281,6 +337,18 @@ func (m model) renderInventory(width, height int) string {
 	if !v.loadedAt.IsZero() {
 		head += "  " + styDim.Render("read "+ago(v.loadedAt))
 	}
+	if v.live {
+		for _, s := range m.cfg.Servers {
+			switch {
+			case v.refreshing == s.Name:
+				head += "  " + styWarn.Render("syncing "+s.Name+" …")
+			case v.refreshErr[s.Name] != nil:
+				head += "  " + styFail.Render(s.Name+" sync: "+v.refreshErr[s.Name].Error())
+			case !v.refreshed[s.Name].IsZero():
+				head += "  " + styDim.Render(s.Name+" synced "+ago(v.refreshed[s.Name]))
+			}
+		}
+	}
 	for name, err := range v.errs {
 		if err != nil {
 			head += "  " + styFail.Render(name+": "+err.Error())
@@ -289,9 +357,9 @@ func (m model) renderInventory(width, height int) string {
 	if len(m.cfg.Servers) == 0 {
 		return head + "\n" + styDim.Render("No servers yet. Add one on the Servers tab.")
 	}
-	hosts := v.hosts(m.cfg.Servers)
+	hosts := m.hosts()
 	if len(hosts) == 0 {
-		return head + "\n" + styDim.Render("No processed runs yet. On the Servers tab, select a run and press a.")
+		return head + "\n" + styDim.Render("No processed runs and no live data yet. On the Servers tab, start a capture or process a run.")
 	}
 
 	hp := pane{title: "Hosts", sel: min(v.host, len(hosts)-1)}
@@ -308,10 +376,10 @@ func (m model) renderInventory(width, height int) string {
 			ip.rows = append(ip.rows, styHeading.Render(it.title))
 		case itemIn:
 			ip.rows = append(ip.rows, fmt.Sprintf("  ← %s %s %s", padRight(it.edge.FromName, 24),
-				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), styDim.Render(fmt.Sprintf("%d×", it.edge.Handshakes))))
+				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), seenText(it.edge)))
 		default:
 			ip.rows = append(ip.rows, fmt.Sprintf("  → %s %s %s", padRight(it.edge.Target(), 24),
-				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), styDim.Render(fmt.Sprintf("%d×", it.edge.Handshakes))))
+				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), seenText(it.edge)))
 		}
 	}
 
@@ -324,6 +392,8 @@ func (m model) renderInventory(width, height int) string {
 			dp.rows = edgeDetail(it.edge)
 			dp.rows = append(dp.rows, "", styHeading.Render("recent handshakes"))
 			switch {
+			case it.edge.Live:
+				dp.rows = append(dp.rows, styWarn.Render("live, not processed yet"), styDim.Render("the Live tab shows them; the processed row replaces this one after the next sync"))
 			case v.recentFor != edgeKey(it.edge):
 				dp.rows = append(dp.rows, styDim.Render("loading …"))
 			case v.recentErr != nil:
@@ -368,6 +438,14 @@ func edgeDetail(e kit.Edge) []string {
 		rows = append(rows, styWarn.Render("new: first seen "+ago(e.First)))
 	}
 	return rows
+}
+
+// seenText is how often an edge was seen; a live edge says so instead.
+func seenText(e kit.Edge) string {
+	if e.Live {
+		return styWarn.Render(fmt.Sprintf("live %d×", e.Handshakes))
+	}
+	return styDim.Render(fmt.Sprintf("%d×", e.Handshakes))
 }
 
 func describeAll(labels []string) string {

@@ -24,6 +24,8 @@ type Edge struct {
 	Internal   bool        `json:"internal"`
 	Class      string      `json:"class"`
 	New        bool        `json:"new"`
+	// Live marks an edge seen live but not yet in a processed run.
+	Live bool `json:"live"`
 }
 
 // Edges lists the server's connections from its processed runs, most

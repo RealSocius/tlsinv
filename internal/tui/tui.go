@@ -61,7 +61,9 @@ func Run() error {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.sp.Tick, m.loadRuns(), m.loadInventory(), m.pollLive(), liveTickCmd(m.live.gen))
+	_, refresh := m.refreshDue()
+	return tea.Batch(m.sp.Tick, m.loadRuns(), m.loadInventory(), m.pollLive(), liveTickCmd(m.live.gen),
+		liveTick(m.inventory.liveGen), refresh)
 }
 
 type doneMsg struct {
@@ -107,7 +109,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.inventory.live || msg.gen != m.inventory.liveGen {
 			return m, nil
 		}
-		return m, tea.Batch(m.loadInventory(), liveTick(msg.gen))
+		m, refresh := m.refreshDue()
+		return m, tea.Batch(m.loadInventory(), liveTick(msg.gen), refresh)
+	case refreshMsg:
+		m.inventory.refreshing = ""
+		m.inventory.refreshed[msg.server], m.inventory.refreshErr[msg.server] = time.Now(), msg.err
+		m, refresh := m.refreshDue()
+		return m, tea.Batch(m.loadInventory(), m.loadRuns(), refresh)
 	case liveFeedTickMsg:
 		if msg.gen != m.live.gen {
 			return m, nil

@@ -42,11 +42,11 @@ func (l *LiveEdges) Add(cfg *Config, events []LiveEvent, now time.Time) {
 			continue
 		}
 		l.seen[tuple] = e.Time
-		key := e.FromName + "\x00" + liveTarget(e) + "\x00" + e.JA4
+		key := e.Server + "\x00" + e.FromName + "\x00" + liveTarget(e) + "\x00" + e.JA4
 		le, ok := l.edges[key]
 		if !ok {
 			internal := e.ToName != e.To || Internal(e.To, nil)
-			le = &LiveEdge{Edge: Edge{From: e.From, FromName: e.FromName, To: e.To, ToName: e.ToName, SNI: e.SNI,
+			le = &LiveEdge{Edge: Edge{Server: e.Server, Live: true, From: e.From, FromName: e.FromName, To: e.To, ToName: e.ToName, SNI: e.SNI,
 				JA4: e.JA4, Client: e.Client, Internal: internal, Class: cfg.Classify(internal, e.SNI), First: e.Time},
 				addresses: map[string]bool{}}
 			l.edges[key] = le
@@ -91,9 +91,27 @@ func (l *LiveEdges) Edges(cfg *Config, now time.Time) []LiveEdge {
 	SortEdges(cfg, all)
 	out := make([]LiveEdge, 0, len(all))
 	for _, e := range all {
-		out = append(out, byKey[e.FromName+"\x00"+e.Target()+"\x00"+e.JA4])
+		out = append(out, byKey[e.Server+"\x00"+e.FromName+"\x00"+e.Target()+"\x00"+e.JA4])
 	}
 	return out
+}
+
+// MergeLive adds to a server's processed edges the live ones they do not have
+// yet, so the inventory shows a new connection within seconds and its
+// processed row replaces it once the run is processed.
+func MergeLive(cfg *Config, processed []Edge, live []LiveEdge) []Edge {
+	have := map[string]bool{}
+	for _, e := range processed {
+		have[e.From+"\x00"+e.Target()+"\x00"+e.JA4] = true
+	}
+	merged := append([]Edge(nil), processed...)
+	for _, e := range live {
+		if !have[e.From+"\x00"+e.Target()+"\x00"+e.JA4] {
+			merged = append(merged, e.Edge)
+		}
+	}
+	SortEdges(cfg, merged)
+	return merged
 }
 
 // liveTarget is the destination as Edge.Target reads it, so live and

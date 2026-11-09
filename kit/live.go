@@ -18,6 +18,7 @@ import (
 // happened. It is for watching, not for evaluation: only the pcaps are sealed.
 type LiveEvent struct {
 	Time     time.Time   `json:"time"`
+	Server   string      `json:"server"`
 	Run      string      `json:"run"`
 	Sensor   string      `json:"sensor"`
 	From     string      `json:"from"`
@@ -81,7 +82,7 @@ func (lr *LiveReader) Poll() ([]LiveEvent, error) {
 			sensor = parts[2]
 		}
 		for _, e := range parsed {
-			e.Run, e.Sensor = runID, sensor
+			e.Server, e.Run, e.Sensor = lr.server.Name, runID, sensor
 			e.FromName, e.ToName = nameOf(lr.server, known, e.From), nameOf(lr.server, known, e.To)
 			events = append(events, e)
 		}
