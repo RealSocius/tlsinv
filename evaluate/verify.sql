@@ -8,7 +8,7 @@ CREATE TEMP TABLE ref AS
     columns = {filename: 'VARCHAR', src: 'VARCHAR', srcport: 'INTEGER', dst: 'VARCHAR', dstport: 'INTEGER', ja4: 'VARCHAR', ja4_r: 'VARCHAR'});
 CREATE TEMP TABLE zeek AS
   SELECT filename, "id.orig_h" AS src, "id.orig_p" AS srcport, "id.resp_h" AS dst, "id.resp_p" AS dstport, ja4
-  FROM 'derived/ssl.parquet' WHERE ja4 IS NOT NULL;
+  FROM 'derived/pcap_ssl.parquet' WHERE ja4 IS NOT NULL;
 
 -- The reference calls the side it sees first the source. When a pcap starts
 -- between a connection's SYN and SYN-ACK, which rotation does, that is the

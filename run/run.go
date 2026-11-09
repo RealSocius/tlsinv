@@ -116,19 +116,7 @@ func (r Run) Path(elem ...string) string {
 
 // Pcaps lists raw captures relative to the run directory, oldest first.
 func (r Run) Pcaps() ([]string, error) {
-	var pcaps []string
-	for _, pattern := range []string{"raw/*.pcap", "raw/pcap/*.pcap", "raw/pcap/*/*.pcap"} {
-		matches, err := filepath.Glob(r.Path(pattern))
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range matches {
-			rel, _ := filepath.Rel(r.Dir, m)
-			pcaps = append(pcaps, rel)
-		}
-	}
-	sort.Strings(pcaps)
-	return pcaps, nil
+	return r.files("raw/*.pcap", "raw/pcap/*.pcap", "raw/pcap/*/*.pcap")
 }
 
 // Open starts a run that sensors record into and Seal closes. meta is the
@@ -371,5 +359,42 @@ func (r Run) SealCompleted() (int, error) {
 	if r.Recording() {
 		pcaps = Completed(pcaps)
 	}
-	return len(pcaps), r.Seal(pcaps...)
+	records, err := r.Records()
+	if err != nil {
+		return 0, err
+	}
+	files := append(pcaps, records...)
+	return len(files), r.Seal(files...)
+}
+
+// Records lists the sensor's rotated Zeek logs. Each is complete once it has
+// its .log.gz name, so there is nothing to wait for.
+func (r Run) Records() ([]string, error) {
+	return r.files("raw/zeek/*.log.gz", "raw/zeek/*/*.log.gz")
+}
+
+// files lists the regular files matching the patterns, relative to the run.
+// A directory with a matching name exists in at least one lab run (B20 in the
+// thesis journal) and is not data.
+func (r Run) files(patterns ...string) ([]string, error) {
+	var files []string
+	for _, pattern := range patterns {
+		matches, err := filepath.Glob(r.Path(pattern))
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range matches {
+			info, err := os.Stat(m)
+			if err != nil {
+				return nil, err
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			rel, _ := filepath.Rel(r.Dir, m)
+			files = append(files, rel)
+		}
+	}
+	sort.Strings(files)
+	return files, nil
 }

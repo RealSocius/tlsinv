@@ -199,11 +199,14 @@ func Start(s *Server) (string, error) {
 	if rotate == "" {
 		rotate = "5m"
 	}
-	native := ""
+	flags := " --rotate " + shellQuote(rotate)
 	if s.Capture.Native {
-		native = " --native"
+		flags += " --native"
 	}
-	out, err := s.conn().run(s.sudo(remoteBinary + " capture start " + shellQuote(s.Capture.Interface) + " --rotate " + shellQuote(rotate) + native))
+	if sample := s.Capture.Sample; sample != nil {
+		flags += " --sample-every " + shellQuote(sample.Every) + " --sample-for " + shellQuote(sample.For)
+	}
+	out, err := s.conn().run(s.sudo(remoteBinary + " capture start " + shellQuote(s.Capture.Interface) + flags))
 	return strings.TrimSpace(out), err
 }
 
@@ -260,7 +263,8 @@ func (c *Config) processor(s *Server) (*Server, error) {
 // cached is what a sync copies from each run: enough to evaluate and show
 // it, nothing raw.
 var cached = []string{"meta.json", "RECORDING", "derived/ssl.parquet", "derived/labelled.parquet",
-	"derived/ja4_verify.parquet", "derived/per_host_day.parquet", "derived/gaps.parquet", "derived/provenance.json"}
+	"derived/ja4_verify.parquet", "derived/coverage.parquet", "derived/capture_loss.parquet",
+	"derived/per_host_day.parquet", "derived/gaps.parquet", "derived/provenance.json"}
 
 // Sync processes new pcaps and copies each run's meta.json and derived
 // tables into the local cache. A capture host with a processing server first
@@ -285,10 +289,10 @@ func Sync(cfg *Config, s *Server, progress io.Writer) error {
 func processAndCache(s *Server, dir string, progress io.Writer) error {
 	c := s.conn()
 	fmt.Fprintln(progress, "processing on", s.Name)
-	// A run without pcaps (an aborted start) has nothing to process; any
+	// A run without pcaps or records (an aborted start) has nothing to process; any
 	// other failure is reported, not swallowed.
 	if out, err := c.run("cd " + shellQuote(s.Runs) + ` && failed=0; for d in *-*/; do
-			[ -n "$(find "$d/raw" -name '*.pcap' 2>/dev/null | head -1)" ] || continue
+			[ -n "$(find "$d/raw" \( -name '*.pcap' -o -name '*.log.gz' \) 2>/dev/null | head -1)" ] || continue
 			` + s.sudo(remoteBinary+` process "$PWD/$d"`) + ` >/dev/null 2>/tmp/tlsinv-process.err || { failed=1; echo "${d%/}: $(tail -1 /tmp/tlsinv-process.err)"; }
 		done; exit $failed`); err != nil {
 		return fmt.Errorf("processing on %s failed: %s", s.Name, strings.TrimSpace(out))

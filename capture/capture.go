@@ -1,12 +1,14 @@
-// Package capture runs the passive sensor: a container that records pcaps,
-// the evidence, and alongside them runs Zeek live on the same interface for a
-// view that lags seconds rather than a rotation interval. Only the pcaps are
-// sealed; the live log is for display.
+// Package capture runs the passive sensor: a container in which Zeek reads
+// the interface live, every port, and tcpdump records TCP/443 pcaps, all the
+// time or in sample windows. Zeek's records, rotated with the pcaps, are the
+// evidence of what was seen; the pcaps let a sample of them be recomputed by
+// an independent implementation. See README.md.
 package capture
 
 import (
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,7 @@ type Meta struct {
 	Interface   string   `json:"interface"`
 	Code        run.Code `json:"tlsinv"`
 	SensorImage string   `json:"sensor_image,omitempty"`
+	PcapSample  *Sample  `json:"pcap_sample,omitempty"`
 	Tcpdump     string   `json:"tcpdump,omitempty"`
 	Host        string   `json:"host"`
 	Kernel      string   `json:"kernel"`
@@ -38,7 +41,19 @@ type Options struct {
 	// Native records with the host's tcpdump under systemd instead of the
 	// sensor container: no Docker, no live Zeek, nothing installed.
 	Native bool
+	// Sample limits the pcaps to windows; nil records them all the time.
+	Sample *Sample
 }
+
+// Sample records pcaps for For at the start of every Every, aligned to UTC.
+type Sample struct {
+	Every Duration `json:"every"`
+	For   Duration `json:"for"`
+}
+
+type Duration time.Duration
+
+func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
 
 // DefaultRotate matches the 5-minute delay decided for the field.
 const DefaultRotate = 5 * time.Minute
@@ -56,7 +71,13 @@ func Start(iface string, opts Options) (run.Run, error) {
 	if opts.Rotate < time.Second {
 		return run.Run{}, fmt.Errorf("rotation %s is too short", opts.Rotate)
 	}
-	meta := Meta{Interface: iface}
+	if s := opts.Sample; s != nil && (s.For < Duration(time.Second) || s.For >= s.Every) {
+		return run.Run{}, fmt.Errorf("sample window %s every %s: the window must be shorter than the interval", time.Duration(s.For), time.Duration(s.Every))
+	}
+	if opts.Native && opts.Sample != nil {
+		return run.Run{}, fmt.Errorf("the native sensor records pcaps only; sampling them would leave gaps without records")
+	}
+	meta := Meta{Interface: iface, PcapSample: opts.Sample}
 	if opts.Native {
 		version, err := sh.Line("", "tcpdump", "--version")
 		if err != nil {
@@ -73,7 +94,7 @@ func Start(iface string, opts Options) (run.Run, error) {
 
 	var r run.Run
 	var err error
-	pcapDir, liveDir, owns := []string{"raw", "pcap"}, []string{"live"}, opts.Into == ""
+	pcapDir, liveDir, recordDir, owns := []string{"raw", "pcap"}, []string{"live"}, []string{"raw", "zeek"}, opts.Into == ""
 	if owns {
 		if r, err = newSiteRun(meta); err != nil {
 			return r, err
@@ -88,9 +109,9 @@ func Start(iface string, opts Options) (run.Run, error) {
 		if !r.Recording() {
 			return r, fmt.Errorf("%s is not open for recording", r.Dir)
 		}
-		pcapDir, liveDir = append(pcapDir, opts.As), append(liveDir, opts.As)
+		pcapDir, liveDir, recordDir = append(pcapDir, opts.As), append(liveDir, opts.As), append(recordDir, opts.As)
 	}
-	for _, dir := range [][]string{pcapDir, liveDir} {
+	for _, dir := range [][]string{pcapDir, liveDir, recordDir} {
 		if err := os.MkdirAll(r.Path(dir...), 0o755); err != nil {
 			return r, err
 		}
@@ -99,22 +120,97 @@ func Start(iface string, opts Options) (run.Run, error) {
 		return r, startNative(r, r.Path(pcapDir...), iface, opts.Rotate, owns)
 	}
 
-	// tcpdump: -s 0 full frames, a short snaplen would truncate the
-	// ClientHello; -G with a timestamped name opens a new file every interval
-	// and after every restart, so nothing is ever overwritten; -Z root, or it
-	// drops to a user that cannot write the mount.
-	// zeek: -C because virtual NICs offload checksums and Zeek would drop every
-	// packet.
-	// --restart: a crash costs the gap until Docker restarts it; the gap stays
-	// visible in the file names.
-	script := `cd /live && zeek -C -i ` + iface + ` local LogAscii::use_json=T >/dev/null 2>&1 &
-exec tcpdump -i ` + iface + ` -s 0 -Z root -G ` + strconv.Itoa(int(opts.Rotate.Seconds())) + ` -w '/pcap/%Y%m%dT%H%M%SZ.pcap' 'tcp port 443'`
+	policy := path.Join(append(recordDir, "sensor.zeek")...)
+	if err := os.WriteFile(r.Path(policy), []byte(zeekPolicy("/run/"+path.Join(recordDir...), opts.Rotate)), 0o644); err != nil {
+		return r, err
+	}
+	if err := r.Seal(policy); err != nil {
+		return r, err
+	}
 	_, err = sh.Out("", nil, "docker", "run", "-d", "--name", docker.Sensor, "--restart", "unless-stopped",
 		"--label", labelRun+"="+r.Dir, "--label", labelOwns+"="+strconv.FormatBool(owns),
 		"--network", "host", "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN", "-e", "TZ=UTC",
-		"-v", r.Path(pcapDir...)+":/pcap", "-v", r.Path(liveDir...)+":/live",
-		docker.SensorImage, "sh", "-c", script)
+		"-v", r.Dir+":/run", docker.SensorImage, "bash", "-c",
+		sensorScript(iface, "/run/"+path.Join(liveDir...), "/run/"+path.Join(recordDir...), "/run/"+path.Join(pcapDir...), "/run/"+policy, opts))
 	return r, err
+}
+
+// recordStreams are the Zeek logs kept as evidence; every other log is
+// rotated away and deleted, so the live directory stays bounded.
+var recordStreams = []string{"ssl", "capture_loss"}
+
+// zeekPolicy rotates Zeek's logs with the pcaps into dir as
+// <stream>.<UTC open time>.log. The rename is atomic, so every .log there is
+// complete; sensorScript compresses it, the only writer of a .log.gz.
+func zeekPolicy(dir string, rotate time.Duration) string {
+	seconds := strconv.Itoa(int(rotate.Seconds()))
+	return `redef Log::default_rotation_interval = ` + seconds + `sec;
+redef Log::default_rotation_dir = "` + dir + `";
+redef CaptureLoss::watch_interval = ` + seconds + `sec;
+
+function tlsinv_name(ri: Log::RotationFmtInfo): Log::RotationPath
+	{
+	return Log::RotationPath($file_basename=fmt("%s.%s", ri$path, strftime("%Y%m%dT%H%M%SZ", ri$open)));
+	}
+redef Log::rotation_format_func = tlsinv_name;
+
+const tlsinv_keep: set[string] = { "` + strings.Join(recordStreams, `", "`) + `" };
+
+function tlsinv_postprocess(info: Log::RotationInfo): bool
+	{
+	if ( info$path !in tlsinv_keep )
+		return unlink(info$fname);
+	return T;
+	}
+redef Log::default_rotation_postprocessors += { [Log::WRITER_ASCII] = tlsinv_postprocess };
+`
+}
+
+// sensorScript is the container's process 1. On SIGTERM it stops Zeek and
+// tcpdump, so tcpdump flushes its last pcap. Zeek does not rotate when it
+// stops, and after a crash it would truncate its open log on start, so the
+// open log is moved into the records as <stream>.<last write>-unrotated.log,
+// on stop and on start. Rotated logs are compressed every 10 seconds; a .log.gz
+// is complete, since gzip writes a temporary name and renames it.
+//
+// tcpdump: -s 0 full frames, a short snaplen would truncate the ClientHello;
+// -G with a timestamped name opens a new file every interval and after every
+// restart, so nothing is ever overwritten; -Z root, or it drops to a user that
+// cannot write the mount.
+// zeek: -C because virtual NICs offload checksums and Zeek would drop every
+// packet.
+// --restart: a crash costs the gap until Docker restarts it; the gap stays
+// visible in the file names.
+func sensorScript(iface, liveDir, recordDir, pcapDir, policy string, opts Options) string {
+	tcpdump := `tcpdump -i ` + iface + ` -s 0 -Z root -G ` + strconv.Itoa(int(opts.Rotate.Seconds())) + ` -w '` + pcapDir + `/%Y%m%dT%H%M%SZ.pcap' 'tcp port 443'`
+	if s := opts.Sample; s != nil {
+		every, window := strconv.Itoa(int(time.Duration(s.Every).Seconds())), strconv.Itoa(int(time.Duration(s.For).Seconds()))
+		tcpdump = `while :; do
+	now=$(date +%s); start=$((now - now % ` + every + `)); end=$((start + ` + window + `))
+	[ "$now" -lt "$end" ] && timeout "$((end - now))" ` + tcpdump + `
+	sleep "$((start + ` + every + ` - $(date +%s)))"
+done`
+	}
+	return `set -u
+compress() {
+	for f in ` + recordDir + `/*.log; do
+		[ -e "$f" ] && gzip -n -c "$f" > "$f.gz.tmp" && mv "$f.gz.tmp" "$f.gz" && rm "$f"
+	done
+}
+collect() {
+	for s in ` + strings.Join(recordStreams, " ") + `; do
+		f=` + liveDir + `/$s.log
+		[ -s "$f" ] && mv "$f" ` + recordDir + `/$s.$(date -u -r "$f" +%Y%m%dT%H%M%SZ)-unrotated.log
+	done
+	compress
+}
+collect
+trap 'trap "" TERM; kill -TERM 0; wait; collect; exit 0' TERM
+while :; do sleep 10; compress; done &
+cd ` + liveDir + ` && zeek -C -i ` + iface + ` local ` + policy + ` LogAscii::use_json=T >/dev/null 2>&1 &
+` + tcpdump + ` &
+wait
+`
 }
 
 func newSiteRun(meta Meta) (run.Run, error) {

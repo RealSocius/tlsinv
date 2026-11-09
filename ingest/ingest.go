@@ -1,6 +1,8 @@
-// Package ingest turns a run's raw pcaps into derived/ssl.parquet with Zeek
-// and the JA4 plugin. raw/ is never written except to seal it; derived/ can be
-// deleted and rebuilt at any time.
+// Package ingest turns a run's raw data into tables: the sensor's Zeek
+// records into derived/ssl.parquet, and Zeek with the JA4 plugin over the
+// pcaps into derived/pcap_ssl.parquet. A run without records, recorded before
+// the sensor kept them, takes its handshakes from the pcaps. raw/ is never
+// written except to seal it; derived/ can be deleted and rebuilt at any time.
 package ingest
 
 import (
@@ -27,13 +29,17 @@ func Process(r run.Run, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if len(pcaps) == 0 {
-		return fmt.Errorf("%s: no pcaps", r.Dir)
+	records, err := r.Records()
+	if err != nil {
+		return err
+	}
+	if len(pcaps) == 0 && len(records) == 0 {
+		return fmt.Errorf("%s: no pcaps and no records", r.Dir)
 	}
 	if r.Recording() {
 		pcaps = run.Completed(pcaps)
 	}
-	if err := r.Seal(pcaps...); err != nil {
+	if err := r.Seal(append(pcaps, records...)...); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(r.Path("derived", "ssl"), 0o755); err != nil {
@@ -54,17 +60,44 @@ func Process(r run.Run, out io.Writer) error {
 			return err
 		}
 	}
-	// filename keeps the source pcap next to every record: a lab pcap is named
-	// after its machine, a site pcap after its hour.
-	_, err = sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (regexp_extract(filename, '([^/]+)\.json$', 1) AS filename)
-		FROM read_json_auto('derived/ssl/*.json', filename = true, union_by_name = true))
-		TO 'derived/ssl.parquet' (FORMAT parquet)`)
-	if err != nil {
+	if len(pcaps) > 0 {
+		// filename keeps the source pcap next to every record: a lab pcap is
+		// named after its machine, a site pcap after its hour.
+		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (regexp_extract(filename, '([^/]+)\.json$', 1) AS filename)
+			FROM read_json_auto('derived/ssl/*.json', filename = true, union_by_name = true))
+			TO 'derived/pcap_ssl.parquet' (FORMAT parquet)`); err != nil {
+			return err
+		}
+	}
+	streams := map[string]int{}
+	for _, record := range records {
+		streams[strings.SplitN(filepath.Base(record), ".", 2)[0]]++
+	}
+	handshakes := `SELECT * FROM 'derived/pcap_ssl.parquet'`
+	if len(records) > 0 {
+		if streams["ssl"] == 0 {
+			return fmt.Errorf("%s: the records hold no TLS handshake yet", r.Dir)
+		}
+		handshakes = recordsOf("ssl")
+	}
+	if streams["capture_loss"] > 0 {
+		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (`+recordsOf("capture_loss")+`) TO 'derived/capture_loss.parquet' (FORMAT parquet)`); err != nil {
+			return err
+		}
+	}
+	if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (`+handshakes+`) TO 'derived/ssl.parquet' (FORMAT parquet)`); err != nil {
 		return err
 	}
 	count, err := sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", "SELECT count(*) FROM 'derived/ssl.parquet'")
-	fmt.Fprintf(out, "%s: %s records\n", r.Path("derived", "ssl.parquet"), count)
+	fmt.Fprintf(out, "%s: %s handshakes from %d records, %d pcaps\n", r.Path("derived", "ssl.parquet"), count, len(records), len(pcaps))
 	return err
+}
+
+// recordsOf reads one stream of the sensor's records; filename keeps the
+// record file, such as go-26/ssl.20261105T212500Z, next to every row.
+func recordsOf(stream string) string {
+	return `SELECT * REPLACE (regexp_extract(filename, 'raw/zeek/(.+)\.log\.gz$', 1) AS filename)
+		FROM read_json_auto('raw/zeek/**/` + stream + `.*.log.gz', filename = true, union_by_name = true)`
 }
 
 // Every derived file must come from the same Zeek and plugin build, or a JA4

@@ -25,16 +25,17 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv version                        the commit this binary was built from
   tlsinv server test|deploy|start|stop|status|sync|remove <name>
                                         an ssh server from the config
-  tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>] [--native]
-                                        start the sensor: pcaps plus live Zeek, or
-                                        with --native the host's tcpdump only
+  tlsinv capture start <interface> [--rotate 5m] [--sample-every 1h --sample-for 5m]
+                       [--into <run> --as <name>] [--native]
+                                        start the sensor: Zeek records, pcaps all the
+                                        time or in windows; --native: tcpdump only
   tlsinv capture stop | status
   tlsinv oracle                         print one JSON line per connection (root)
   tlsinv run open <profile> <meta.json> open a run several sensors record into
   tlsinv run seal <run>                 seal it once recording is done
   tlsinv run seal-completed <run>       seal the pcaps a recording run has finished
   tlsinv runs                           list runs
-  tlsinv process <run>                  pcaps -> derived/ssl.parquet
+  tlsinv process <run>                  records, pcaps -> derived/ssl.parquet
   tlsinv label <run>                    join handshakes with oracle records
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
@@ -130,13 +131,19 @@ func captureCmd(args []string) error {
 		into := fs.String("into", "", "record into this open run")
 		as := fs.String("as", "", "sensor name inside the run")
 		native := fs.Bool("native", false, "record with the host's tcpdump under systemd, without Docker")
+		every := fs.Duration("sample-every", 0, "record pcaps only at the start of every interval")
+		window := fs.Duration("sample-for", 0, "length of each pcap window")
 		if len(args) < 2 {
 			return fmt.Errorf("usage: tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>]")
 		}
 		if err := fs.Parse(args[2:]); err != nil {
 			return err
 		}
-		r, err := capture.Start(args[1], capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native})
+		opts := capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native}
+		if *every != 0 || *window != 0 {
+			opts.Sample = &capture.Sample{Every: capture.Duration(*every), For: capture.Duration(*window)}
+		}
+		r, err := capture.Start(args[1], opts)
 		if err == nil {
 			fmt.Println("run", r.Dir)
 		}

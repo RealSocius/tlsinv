@@ -21,16 +21,16 @@ one measures it and reports it as a probability whose calibration is verifiable.
 ## How it fits together
 
 ```
-capture  ──pcaps──▶  ingest  ──ssl.parquet──▶  evaluate  ──▶  resolve (planned)
+capture  ──records, pcaps──▶  ingest  ──ssl.parquet──▶  evaluate  ──▶  resolve (planned)
                                    ▲
 ground-truth (optional oracle) ────┘           run: the on-disk format all steps share
 ```
 
 | Step | Directory | What it does |
 |---|---|---|
-| Capture | [`capture/`](capture/README.md) | Records hourly pcaps of TLS traffic, on a host or on a bridge |
+| Capture | [`capture/`](capture/README.md) | Zeek records of every TLS handshake plus TCP/443 pcaps, all the time or sampled, on a host or a bridge |
 | Ground truth | [`ground-truth/`](ground-truth/README.md) | Optional oracle: which process opened which connection |
-| Ingest | [`ingest/`](ingest/README.md) | Zeek and the JA4 plugin turn pcaps into `derived/ssl.parquet` |
+| Ingest | [`ingest/`](ingest/README.md) | Records into `derived/ssl.parquet`, Zeek with the JA4 plugin over the pcaps into `derived/pcap_ssl.parquet` |
 | Evaluate | [`evaluate/`](evaluate/README.md) | Labels, an independent JA4 recomputation, integrity checks |
 | Runs | [`run/`](run/README.md) | One sealed directory per recording; never overwritten |
 | Resolve | planned | Calibrated mapping from observation to software stack |
@@ -104,8 +104,18 @@ tlsinv server stop hv-nonprod
 tlsinv server remove hv-nonprod   # sensor, images, binaries; the runs stay
 ```
 
-Raw pcaps never leave the server: processing and verification run there, and
+Raw data never leaves the server: processing and verification run there, and
 the laptop keeps only `meta.json` and `derived/` in `~/.cache/tlsinv/<server>`.
+
+Full pcaps of a busy bridge do not fit on a disk for weeks, so a field sensor
+records them in windows and Zeek's records cover the rest:
+
+```yaml
+    capture: { interface: br-main, rotate: 5m, sample: { every: 1h, for: 5m } }
+```
+
+`tlsinv verify` then recomputes the JA4 of every handshake in the windows and
+compares the records with the pcaps of the same time.
 
 A capture host that should run nothing but tcpdump (a hypervisor carrying
 other machines' network, say) records natively and leaves processing to

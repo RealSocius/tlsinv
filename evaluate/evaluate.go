@@ -63,10 +63,15 @@ func Label(r run.Run, out io.Writer) error {
 
 // Verify recomputes every JA4 with FoxIO's Python reference on top of tshark,
 // which shares no code with the Zeek plugin. It fails on any disagreement
-// other than the known reference defect.
+// other than the known reference defect. With the sensor's records it also
+// compares them with the pcaps of the same time, which measures live capture
+// loss and fails if one handshake has two JA4s.
 func Verify(r run.Run, out io.Writer) error {
 	if err := r.RequireDerived(); err != nil {
 		return err
+	}
+	if _, err := os.Stat(r.Path("derived", "pcap_ssl.parquet")); err != nil {
+		return fmt.Errorf("%s: no processed pcaps yet, nothing to recompute", r.Dir)
 	}
 	if err := docker.Build(docker.VerifyImage, io.Discard); err != nil {
 		return err
@@ -103,6 +108,20 @@ func Verify(r run.Run, out io.Writer) error {
 	}
 	if bad > 0 {
 		return fmt.Errorf("%d handshakes disagree, see derived/ja4_verify.parquet", bad)
+	}
+	records, err := r.Records()
+	if err != nil || len(records) == 0 {
+		return err
+	}
+	if err := sql(r, "coverage.sql", out); err != nil {
+		return err
+	}
+	mismatched, err := count(r, "SELECT count(*) FROM 'derived/coverage.parquet' WHERE verdict = 'mismatch'")
+	if err != nil {
+		return err
+	}
+	if mismatched > 0 {
+		return fmt.Errorf("%d handshakes have another JA4 in the records than in the pcap, see derived/coverage.parquet", mismatched)
 	}
 	return nil
 }

@@ -42,6 +42,14 @@ type Capture struct {
 	Rotate string `yaml:"rotate,omitempty"`
 	// Native records with the host's tcpdump instead of the sensor container.
 	Native bool `yaml:"native,omitempty"`
+	// Sample limits the pcaps to windows, such as 5m every 1h; empty records
+	// them all the time. Zeek's records always cover everything.
+	Sample *PcapSample `yaml:"sample,omitempty"`
+}
+
+type PcapSample struct {
+	Every string `yaml:"every"`
+	For   string `yaml:"for"`
 }
 
 type Config struct {
