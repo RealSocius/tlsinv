@@ -87,6 +87,13 @@ func Test(s *Server) ([]Check, error) {
 	if s.Capture.Interface != "" {
 		checks = append(checks, check{"interface " + s.Capture.Interface, "ip -br link show " + shellQuote(s.Capture.Interface)})
 	}
+	for _, n := range s.Capture.Networks {
+		checks = append(checks, check{"network " + n, "sudo -n docker network ls --filter driver=bridge --format '{{.Name}}' | " +
+			"while read -r m; do case $m in " + n + ") echo $m;; esac; done | awk '{print} END {exit NR != 1}'"})
+	}
+	if s.Capture.Oracle {
+		checks = append(checks, check{"bpftrace (oracle)", "bpftrace --version"})
+	}
 	if s.Capture.Native {
 		checks = append(checks,
 			check{"tcpdump", "tcpdump --version 2>&1 | head -1"},
@@ -98,7 +105,7 @@ func Test(s *Server) ([]Check, error) {
 			check{"duckdb", remoteDir + "/duckdb --version"},
 			check{"sensor image", "sudo -n docker image inspect tlsinv-sensor --format '{{.Id}}'"})
 	}
-	if s.Capture.Interface != "" {
+	if s.Capture.Interface != "" || len(s.Capture.Networks) > 0 {
 		checks = append(checks, check{"sensor", "sudo -n " + remoteBinary + " capture status"})
 	}
 	// One connection for all checks: each runs in its own subshell, and its
@@ -192,8 +199,15 @@ func Start(s *Server) (string, error) {
 	if err := s.requireSSH("start"); err != nil {
 		return "", err
 	}
-	if s.Capture.Interface == "" {
-		return "", fmt.Errorf("%s has no capture interface configured", s.Name)
+	var specs []string
+	if s.Capture.Interface != "" {
+		specs = append(specs, shellQuote(s.Capture.Interface))
+	}
+	for _, n := range s.Capture.Networks {
+		specs = append(specs, shellQuote("docker:"+n))
+	}
+	if len(specs) == 0 {
+		return "", fmt.Errorf("%s has no capture interface or network configured", s.Name)
 	}
 	rotate := s.Capture.Rotate
 	if rotate == "" {
@@ -206,7 +220,10 @@ func Start(s *Server) (string, error) {
 	if sample := s.Capture.Sample; sample != nil {
 		flags += " --sample-every " + shellQuote(sample.Every) + " --sample-for " + shellQuote(sample.For)
 	}
-	out, err := s.conn().run(s.sudo(remoteBinary + " capture start " + shellQuote(s.Capture.Interface) + flags))
+	if s.Capture.Oracle {
+		flags += " --oracle"
+	}
+	out, err := s.conn().run(s.sudo(remoteBinary + " capture start " + strings.Join(specs, " ") + flags))
 	return strings.TrimSpace(out), err
 }
 
@@ -462,7 +479,7 @@ func Remove(s *Server, progress io.Writer) error {
 		return err
 	}
 	c := s.conn()
-	if _, err := c.run("sudo -n docker container inspect tlsinv-sensor >/dev/null 2>&1 && sudo -n " + remoteBinary + " capture stop; true"); err != nil {
+	if _, err := c.run("sudo -n " + remoteBinary + " capture status 2>/dev/null | grep -qv '^not running$' && sudo -n " + remoteBinary + " capture stop; true"); err != nil {
 		return err
 	}
 	if _, err := c.run("sudo -n docker rmi -f tlsinv-sensor tlsinv-verify >/dev/null 2>&1; sudo -n rm -rf " + remoteDir); err != nil {

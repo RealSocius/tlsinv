@@ -26,9 +26,13 @@ type Meta struct {
 	Code        run.Code `json:"tlsinv"`
 	SensorImage string   `json:"sensor_image,omitempty"`
 	PcapSample  *Sample  `json:"pcap_sample,omitempty"`
-	Tcpdump     string   `json:"tcpdump,omitempty"`
-	Host        string   `json:"host"`
-	Kernel      string   `json:"kernel"`
+	// Sensors maps each sensor of a run recording several interfaces to its
+	// interface; Oracle says whether the host's oracle recorded alongside.
+	Sensors map[string]string `json:"sensors,omitempty"`
+	Oracle  bool              `json:"oracle,omitempty"`
+	Tcpdump string            `json:"tcpdump,omitempty"`
+	Host    string            `json:"host"`
+	Kernel  string            `json:"kernel"`
 }
 
 type Options struct {
@@ -43,6 +47,9 @@ type Options struct {
 	Native bool
 	// Sample limits the pcaps to windows; nil records them all the time.
 	Sample *Sample
+	// Set by StartAll: the sensor records a Docker network, and stopping it
+	// ends the run StartAll opened.
+	network, ownsRun bool
 }
 
 // Sample records pcaps for For at the start of every Every, aligned to UTC.
@@ -58,15 +65,18 @@ func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d)
 // DefaultRotate matches the 5-minute delay decided for the field.
 const DefaultRotate = 5 * time.Minute
 
-// The container keeps its run in a label, so stop can end a run it opened.
+// The container keeps its run in a label, so stop can end a run it opened,
+// and its Docker network, so stop can map the network's containers again.
 const (
-	labelRun  = "tlsinv.run"
-	labelOwns = "tlsinv.owns-run"
+	labelRun     = "tlsinv.run"
+	labelOwns    = "tlsinv.owns-run"
+	labelNetwork = "tlsinv.network"
 )
 
 func Start(iface string, opts Options) (run.Run, error) {
-	if docker.Exists(docker.Sensor) || nativeActive() {
-		return run.Run{}, fmt.Errorf("a sensor is running already; run 'tlsinv capture stop' first")
+	name := sensorName(opts.As)
+	if docker.Exists(name) || nativeActive() {
+		return run.Run{}, fmt.Errorf("sensor %s is running already; run 'tlsinv capture stop' first", name)
 	}
 	if opts.Rotate < time.Second {
 		return run.Run{}, fmt.Errorf("rotation %s is too short", opts.Rotate)
@@ -94,8 +104,8 @@ func Start(iface string, opts Options) (run.Run, error) {
 
 	var r run.Run
 	var err error
-	pcapDir, liveDir, recordDir, owns := []string{"raw", "pcap"}, []string{"live"}, []string{"raw", "zeek"}, opts.Into == ""
-	if owns {
+	pcapDir, liveDir, recordDir, owns := []string{"raw", "pcap"}, []string{"live"}, []string{"raw", "zeek"}, opts.Into == "" || opts.ownsRun
+	if opts.Into == "" {
 		if r, err = newSiteRun(meta); err != nil {
 			return r, err
 		}
@@ -127,8 +137,12 @@ func Start(iface string, opts Options) (run.Run, error) {
 	if err := r.Seal(policy); err != nil {
 		return r, err
 	}
-	_, err = sh.Out("", nil, "docker", "run", "-d", "--name", docker.Sensor, "--restart", "unless-stopped",
-		"--label", labelRun+"="+r.Dir, "--label", labelOwns+"="+strconv.FormatBool(owns),
+	network := ""
+	if opts.network {
+		network = opts.As
+	}
+	_, err = sh.Out("", nil, "docker", "run", "-d", "--name", name, "--restart", "unless-stopped",
+		"--label", labelRun+"="+r.Dir, "--label", labelOwns+"="+strconv.FormatBool(owns), "--label", labelNetwork+"="+network,
 		"--network", "host", "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN", "-e", "TZ=UTC",
 		"-v", r.Dir+":/run", docker.SensorImage, "bash", "-c",
 		sensorScript(iface, "/run/"+path.Join(liveDir...), "/run/"+path.Join(recordDir...), "/run/"+path.Join(pcapDir...), "/run/"+policy, opts))
@@ -241,40 +255,95 @@ func newSiteRun(meta Meta) (run.Run, error) {
 	return r, r.MarkRecording()
 }
 
-// Stop sends SIGTERM so tcpdump flushes; SIGKILL would leave a partial last
-// packet behind. A site run the sensor opened itself stops recording with it;
-// a shared run ends with 'tlsinv run seal'.
+// Stop stops every sensor of this host with SIGTERM, so tcpdump flushes;
+// SIGKILL would leave a partial last packet behind. A run a sensor opened
+// itself stops recording with it, after its Docker networks are mapped again
+// and its oracle is stopped; a shared run ends with 'tlsinv run seal'.
 func Stop() error {
 	if nativeActive() {
 		return stopNative()
 	}
-	dir, err := sh.Line("", "docker", "container", "inspect", "-f", `{{index .Config.Labels "`+labelRun+`"}}`, docker.Sensor)
+	names, err := sensors()
 	if err != nil {
 		return err
 	}
-	owns, err := sh.Line("", "docker", "container", "inspect", "-f", `{{index .Config.Labels "`+labelOwns+`"}}`, docker.Sensor)
-	if err != nil {
-		return err
+	if len(names) == 0 {
+		return fmt.Errorf("no sensor is running")
 	}
-	if _, err := sh.Out("", nil, "docker", "stop", "-t", "30", docker.Sensor); err != nil {
-		return err
+	owned := map[string][]string{}
+	for _, name := range names {
+		labels, err := sh.Line("", "docker", "container", "inspect", "-f",
+			`{{index .Config.Labels "`+labelRun+`"}}|{{index .Config.Labels "`+labelOwns+`"}}|{{index .Config.Labels "`+labelNetwork+`"}}`, name)
+		if err != nil {
+			return err
+		}
+		parts := strings.SplitN(strings.ReplaceAll(labels, "<no value>", ""), "|", 3)
+		if parts[1] == "true" {
+			owned[parts[0]] = append(owned[parts[0]], parts[2])
+		}
 	}
-	if _, err := sh.Out("", nil, "docker", "rm", docker.Sensor); err != nil {
-		return err
+	for dir, networks := range owned {
+		var mapped []string
+		for _, n := range networks {
+			if n != "" {
+				mapped = append(mapped, n)
+			}
+		}
+		if len(mapped) > 0 {
+			if err := mapContainers(run.Run{Dir: dir}, mapped); err != nil {
+				return err
+			}
+		}
 	}
-	if owns == "true" {
-		return run.Run{Dir: dir}.EndRecording()
+	for _, name := range names {
+		if _, err := sh.Out("", nil, "docker", "stop", "-t", "30", name); err != nil {
+			return err
+		}
+		if _, err := sh.Out("", nil, "docker", "rm", name); err != nil {
+			return err
+		}
+	}
+	if oracleActive() {
+		if _, err := sh.Out("", nil, "systemctl", "stop", oracleUnit); err != nil {
+			return err
+		}
+	}
+	for dir := range owned {
+		if err := (run.Run{Dir: dir}).EndRecording(); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// sensors lists this host's sensor containers by their run label.
+func sensors() ([]string, error) {
+	out, err := sh.Out("", nil, "docker", "ps", "-a", "--filter", "label="+labelRun, "--format", "{{.Names}}")
+	return strings.Fields(out), err
 }
 
 func Status() (string, error) {
 	if nativeActive() {
 		return statusNative()
 	}
-	if !docker.Exists(docker.Sensor) {
+	names, err := sensors()
+	if err != nil {
+		return "", err
+	}
+	if len(names) == 0 {
 		return "not running", nil
 	}
-	return sh.Line("", "docker", "container", "inspect", "-f",
-		"running={{.State.Running}} restarts={{.RestartCount}} since={{.State.StartedAt}} run={{index .Config.Labels \""+labelRun+"\"}}", docker.Sensor)
+	var lines []string
+	for _, name := range names {
+		line, err := sh.Line("", "docker", "container", "inspect", "-f",
+			"{{.Name}} running={{.State.Running}} restarts={{.RestartCount}} since={{.State.StartedAt}} run={{index .Config.Labels \""+labelRun+"\"}}", name)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, strings.TrimPrefix(line, "/"))
+	}
+	if oracleActive() {
+		lines = append(lines, "oracle running")
+	}
+	return strings.Join(lines, "\n"), nil
 }

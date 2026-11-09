@@ -45,6 +45,12 @@ type Capture struct {
 	// Sample limits the pcaps to windows, such as 5m every 1h; empty records
 	// them all the time. Zeek's records always cover everything.
 	Sample *PcapSample `yaml:"sample,omitempty"`
+	// Networks are Docker networks recorded on their bridges, one sensor
+	// each, in addition to Interface; a pattern such as
+	// net-deploy-* follows a blue/green slot.
+	Networks []string `yaml:"networks,omitempty"`
+	// Oracle records alongside which process opened each connection.
+	Oracle bool `yaml:"oracle,omitempty"`
 }
 
 type PcapSample struct {

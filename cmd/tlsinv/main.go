@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/RealSocius/tlsinv/capture"
@@ -26,10 +27,12 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv version                        the commit this binary was built from
   tlsinv server test|deploy|start|stop|status|sync|remove <name>
                                         an ssh server from the config
-  tlsinv capture start <interface> [--rotate 5m] [--sample-every 1h --sample-for 5m]
-                       [--into <run> --as <name>] [--native]
+  tlsinv capture start <interface>... [--rotate 5m] [--sample-every 1h --sample-for 5m]
+                       [--into <run> --as <name>] [--native] [--oracle]
                                         start the sensor: Zeek records, pcaps all the
-                                        time or in windows; --native: tcpdump only
+                                        time or in windows; --native: tcpdump only.
+                                        docker:<network> records a network's bridge;
+                                        several interfaces share one run
   tlsinv capture stop | status
   tlsinv oracle                         print one JSON line per connection (root)
   tlsinv run open <profile> <meta.json> open a run several sensors record into
@@ -137,19 +140,33 @@ func captureCmd(args []string) error {
 		into := fs.String("into", "", "record into this open run")
 		as := fs.String("as", "", "sensor name inside the run")
 		native := fs.Bool("native", false, "record with the host's tcpdump under systemd, without Docker")
+		oracle := fs.Bool("oracle", false, "also record which process opened each connection")
 		every := fs.Duration("sample-every", 0, "record pcaps only at the start of every interval")
 		window := fs.Duration("sample-for", 0, "length of each pcap window")
-		if len(args) < 2 {
-			return fmt.Errorf("usage: tlsinv capture start <interface> [--rotate 5m] [--into <run> --as <name>]")
+		var specs []string
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "-") {
+				break
+			}
+			specs = append(specs, a)
 		}
-		if err := fs.Parse(args[2:]); err != nil {
+		if len(specs) == 0 {
+			return fmt.Errorf("usage: tlsinv capture start <interface>... [--rotate 5m] [--into <run> --as <name>] [--oracle]")
+		}
+		if err := fs.Parse(args[1+len(specs):]); err != nil {
 			return err
 		}
 		opts := capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native}
 		if *every != 0 || *window != 0 {
 			opts.Sample = &capture.Sample{Every: capture.Duration(*every), For: capture.Duration(*window)}
 		}
-		r, err := capture.Start(args[1], opts)
+		var r run.Run
+		var err error
+		if len(specs) == 1 && !*oracle && !strings.HasPrefix(specs[0], "docker:") {
+			r, err = capture.Start(specs[0], opts)
+		} else {
+			r, err = capture.StartAll(specs, opts, *oracle)
+		}
 		if err == nil {
 			fmt.Println("run", r.Dir)
 		}
