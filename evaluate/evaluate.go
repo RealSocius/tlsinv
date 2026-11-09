@@ -73,8 +73,10 @@ func Verify(r run.Run, out io.Writer) error {
 	if _, err := os.Stat(r.Path("derived", "pcap_ssl.parquet")); err != nil {
 		return fmt.Errorf("%s: no processed pcaps yet, nothing to recompute", r.Dir)
 	}
-	if err := docker.Build(docker.VerifyImage, io.Discard); err != nil {
-		return err
+	if _, err := docker.ImageID(docker.VerifyImage); err != nil {
+		if err := docker.Build(docker.VerifyImage, io.Discard); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(r.Path("derived", "reference"), 0o755); err != nil {
 		return err
