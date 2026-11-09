@@ -1,0 +1,315 @@
+package resolve
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/RealSocius/tlsinv/internal/sh"
+	"github.com/RealSocius/tlsinv/run"
+)
+
+// Options are everything an evaluation depends on besides the run itself;
+// all of it is written next to the results.
+type Options struct {
+	Split     Split
+	StacksCSV string
+	Level     string
+	Window    time.Duration
+	Resamples int
+	Unit      string
+	Seed      uint64
+	// Alpha fixes the smoothing in advance; 0 chooses it on the fit part.
+	Alpha float64
+}
+
+var models = []string{"nb", "nb-w1", "majority", "boost"}
+
+var calibrators = []string{"none", "platt", "isotonic"}
+
+// eceBins are the bin counts ECE is reported for; 15 is the reference value
+// of Guo et al. (2017), the others show how much the value depends on it.
+var eceBins = []int{5, 10, 15, 20, 30}
+
+// Evaluate fits every model in every regime on the fit part, fits both
+// calibrators on the calibration part, and measures on the test part only.
+func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
+	if opts.Unit != "observation" && opts.Unit != "host" {
+		return "", fmt.Errorf("bootstrap unit %q: use observation or host", opts.Unit)
+	}
+	all, err := Load(r.Dir, opts.StacksCSV, opts.Level)
+	if err != nil {
+		return "", err
+	}
+	code, err := run.CurrentCode()
+	if err != nil {
+		return "", err
+	}
+	out := r.Path("derived", "resolve", opts.Split.Name+"-"+opts.Level)
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return "", err
+	}
+	config := map[string]any{"run": r.ID(), "tlsinv": code, "split": opts.Split, "stacks": opts.StacksCSV,
+		"level": opts.Level, "window": opts.Window.String(), "resamples": opts.Resamples, "unit": opts.Unit,
+		"seed": opts.Seed, "alpha_fixed": opts.Alpha, "handshakes": len(all)}
+	var predictions, calibration, metrics, reliability, coverage, fitted []map[string]any
+	// Deduplicated once on the finest regime's features, so every regime
+	// predicts the same observations and the regimes can be compared.
+	fit, cal, test, err := opts.Split.Apply(Dedup(all, Regimes[len(Regimes)-1].Feats, opts.Window))
+	if err != nil {
+		return "", err
+	}
+	config["parts"] = map[string]any{"fit": len(fit), "calibrate": len(cal), "test": len(test), "classes": classCounts(fit, cal, test)}
+	fmt.Fprintf(progress, "%d fit, %d calibrate, %d test observations\n", len(fit), len(cal), len(test))
+	for _, reg := range Regimes {
+		for _, name := range models {
+			calPred, testPred, about, err := fitAndPredict(name, fit, cal, test, reg.Feats, opts.Alpha)
+			if err != nil {
+				return "", fmt.Errorf("%s %s: %w", reg.Name, name, err)
+			}
+			about["model"], about["regime"] = name, reg.Name
+			z := make([]float64, len(cal))
+			right := make([]bool, len(cal))
+			for i, p := range calPred {
+				class, conf, lo := p.Top()
+				z[i], right[i] = lo, class == cal[i].Label
+				calibration = append(calibration, map[string]any{"model": name, "regime": reg.Name, "host": cal[i].Host,
+					"t": cal[i].T, "true": cal[i].Label, "pred": class, "p": conf, "log_odds": clampLogOdds(lo), "correct": right[i]})
+			}
+			platt, err := FitPlatt(z, right)
+			if err != nil {
+				return "", fmt.Errorf("%s %s: %w", reg.Name, name, err)
+			}
+			iso := FitIsotonic(z, right)
+			about["platt"], about["isotonic"] = platt, iso
+			fitted = append(fitted, about)
+			scored := map[string][]Scored{}
+			for _, c := range calibrators {
+				m := map[string]Calibrator{"none": Uncalibrated{}, "platt": platt, "isotonic": iso}[c]
+				for i, p := range testPred {
+					scored[c] = append(scored[c], score(test[i], p, m))
+				}
+			}
+			tag := map[string]any{"model": name, "regime": reg.Name}
+			for _, c := range calibrators {
+				for i, s := range scored[c] {
+					_, _, lo := testPred[i].Top()
+					predictions = append(predictions, with(tag, "calibrator", c, "host", s.Host, "t", test[i].T,
+						"true", s.True, "pred", s.Pred, "q", s.Q, "log_odds", clampLogOdds(lo), "correct", s.Correct))
+				}
+				for _, b := range EqualWidth(scored[c], 15) {
+					reliability = append(reliability, with(tag, "calibrator", c, "binning", "width-15", "lower", b.Lower, "upper", b.Upper, "n", b.N, "conf", b.Conf, "acc", b.Acc))
+				}
+				for _, b := range EqualMass(scored[c], 15) {
+					reliability = append(reliability, with(tag, "calibrator", c, "binning", "mass-15", "lower", b.Lower, "upper", b.Upper, "n", b.N, "conf", b.Conf, "acc", b.Acc))
+				}
+				for _, p := range AccuracyCoverage(scored[c], taus()) {
+					coverage = append(coverage, with(tag, "calibrator", c, "tau", p.Tau, "coverage", p.Coverage, "accuracy", p.Accuracy, "kept", p.Kept))
+				}
+				for k, v := range pointMetrics(scored[c]) {
+					metrics = append(metrics, with(tag, "calibrator", c, "metric", k, "estimate", v))
+				}
+			}
+			names, intervals := bootstrapped(scored, units(test, opts.Unit), opts)
+			for i, iv := range intervals {
+				calibrator, metric, _ := strings.Cut(names[i], "|")
+				metrics = append(metrics, with(tag, "calibrator", calibrator, "metric", metric, "estimate", iv.Estimate,
+					"percentile_lo", iv.PercentileLo, "percentile_hi", iv.PercentileHi, "bca_lo", nanToNil(iv.BCaLo), "bca_hi", nanToNil(iv.BCaHi),
+					"resamples", iv.Resamples, "unit", opts.Unit))
+			}
+		}
+	}
+	config["fitted"] = fitted
+	if err := writeJSON(filepath.Join(out, "config.json"), config); err != nil {
+		return "", err
+	}
+	for name, rows := range map[string][]map[string]any{"predictions": predictions, "calibration": calibration, "metrics": metrics,
+		"reliability": reliability, "coverage": coverage} {
+		if err := writeParquet(out, name, rows); err != nil {
+			return "", err
+		}
+	}
+	return out, nil
+}
+
+func fitAndPredict(name string, fit, cal, test []Obs, feats []int, fixedAlpha float64) (calPred, testPred []Prediction, about map[string]any, err error) {
+	about = map[string]any{}
+	var m Model
+	switch name {
+	case "nb", "nb-w1":
+		weighted := name == "nb"
+		alpha, scores, unscored := fixedAlpha, map[float64]float64{}, 0
+		if fixedAlpha == 0 {
+			if alpha, scores, unscored, err = SelectAlpha(fit, feats, weighted); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		nb := FitNaiveBayes(fit, feats, alpha, weighted)
+		weights := map[string]float64{}
+		for i, f := range feats {
+			weights[featureNames[f]] = nb.Weights[i]
+		}
+		alphaScores := map[string]float64{}
+		for a, s := range scores {
+			alphaScores[fmt.Sprint(a)] = s
+		}
+		about["alpha"], about["alpha_scores"], about["alpha_unscored"], about["weights"] = alpha, alphaScores, unscored, weights
+		about["alpha_at_grid_edge"] = fixedAlpha == 0 && (alpha == AlphaGrid[0] || alpha == AlphaGrid[len(AlphaGrid)-1])
+		m = nb
+	case "majority":
+		m = FitMajority(fit, feats)
+	case "boost":
+		preds, versions, err := Boost(fit, append(append([]Obs(nil), cal...), test...), feats)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		about["versions"] = versions
+		return preds[:len(cal)], preds[len(cal):], about, nil
+	}
+	for _, o := range cal {
+		calPred = append(calPred, m.Predict(o))
+	}
+	for _, o := range test {
+		testPred = append(testPred, m.Predict(o))
+	}
+	return calPred, testPred, about, nil
+}
+
+func pointMetrics(s []Scored) map[string]float64 {
+	out := map[string]float64{"n": float64(len(s))}
+	for _, m := range eceBins {
+		out[fmt.Sprintf("ece_width_%d", m)] = ECE(EqualWidth(s, m))
+	}
+	out["ece_mass_15"] = ECE(EqualMass(s, 15))
+	d := Decompose(s, EqualWidth(s, 15))
+	out["brier_reliability"], out["brier_resolution"], out["brier_uncertainty"], out["brier_within"] = d.Reliability, d.Resolution, d.Uncertainty, d.Within
+	out["precision_macro"], out["recall_macro"] = MacroPR(s)
+	return out
+}
+
+// bootstrapped returns intervals for the headline statistics of every
+// calibrator and for the paired ECE differences between calibrators, all
+// from the same resamples.
+func bootstrapped(scored map[string][]Scored, units [][]int, opts Options) ([]string, []Interval) {
+	var names []string
+	for _, c := range calibrators {
+		for _, m := range []string{"accuracy", "ece_width_15", "ece_mass_15", "brier", "brier_multiclass"} {
+			names = append(names, c+"|"+m)
+		}
+	}
+	names = append(names, "none-platt|ece_width_15", "none-isotonic|ece_width_15", "platt-isotonic|ece_width_15")
+	stat := func(idx []int) []float64 {
+		ece := map[string]float64{}
+		var v []float64
+		for _, c := range calibrators {
+			s := make([]Scored, len(idx))
+			for i, j := range idx {
+				s[i] = scored[c][j]
+			}
+			ece[c] = ECE(EqualWidth(s, 15))
+			v = append(v, Accuracy(s), ece[c], ECE(EqualMass(s, 15)), Brier(s), MulticlassBrier(s))
+		}
+		return append(v, ece["none"]-ece["platt"], ece["none"]-ece["isotonic"], ece["platt"]-ece["isotonic"])
+	}
+	return names, Bootstrap(units, stat, opts.Resamples, opts.Seed, 0.95)
+}
+
+// units groups test observations for resampling: each on its own, or all of
+// one host together.
+func units(test []Obs, unit string) [][]int {
+	if unit == "observation" {
+		u := make([][]int, len(test))
+		for i := range test {
+			u[i] = []int{i}
+		}
+		return u
+	}
+	byHost := map[string][]int{}
+	var hosts []string
+	for i, o := range test {
+		if byHost[o.Host] == nil {
+			hosts = append(hosts, o.Host)
+		}
+		byHost[o.Host] = append(byHost[o.Host], i)
+	}
+	sort.Strings(hosts)
+	u := make([][]int, len(hosts))
+	for i, h := range hosts {
+		u[i] = byHost[h]
+	}
+	return u
+}
+
+func classCounts(parts ...[]Obs) map[string][3]int {
+	out := map[string][3]int{}
+	for i, p := range parts {
+		for _, o := range p {
+			c := out[o.Label]
+			c[i]++
+			out[o.Label] = c
+		}
+	}
+	return out
+}
+
+func taus() []float64 {
+	var t []float64
+	for i := 0; i <= 100; i++ {
+		t = append(t, float64(i)/100)
+	}
+	return t
+}
+
+func with(base map[string]any, kv ...any) map[string]any {
+	m := map[string]any{}
+	for k, v := range base {
+		m[k] = v
+	}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
+
+func nanToNil(v float64) any {
+	if v != v {
+		return nil
+	}
+	return v
+}
+
+func writeJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+// writeParquet writes rows as JSON lines and has DuckDB turn them into a
+// Parquet file next to them.
+func writeParquet(dir, name string, rows []map[string]any) error {
+	tmp := filepath.Join(dir, name+".jsonl")
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(f)
+	for _, r := range rows {
+		if err := enc.Encode(r); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	_, err = sh.Out(dir, nil, "duckdb", "-c", "COPY (SELECT * FROM read_json_auto('"+name+".jsonl')) TO '"+name+".parquet' (FORMAT parquet)")
+	return err
+}

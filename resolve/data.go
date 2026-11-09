@@ -1,0 +1,228 @@
+// Package resolve turns labelled observations into a calibrated statement of
+// which stack opened a connection, and measures how good that statement is.
+// See README.md in this directory.
+package resolve
+
+import (
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/RealSocius/tlsinv/internal/sh"
+)
+
+// Obs is one connection: where it came from, when, what the sensor saw and
+// what the oracle says opened it.
+type Obs struct {
+	Host  string
+	T     float64
+	Label string
+	F     [nFeatures]string
+}
+
+const (
+	featJA4 = iota
+	featJA4S
+	featPort
+	featSNI
+	nFeatures
+)
+
+var featureNames = [nFeatures]string{"ja4", "ja4s", "port", "sni"}
+
+// Regimes are the feature sets the same model is fitted on: the client
+// fingerprint alone, without and with the server name.
+var Regimes = []Regime{
+	{"R1", []int{featJA4}},
+	{"R2", []int{featJA4, featJA4S, featPort}},
+	{"R3", []int{featJA4, featJA4S, featPort, featSNI}},
+}
+
+type Regime struct {
+	Name  string
+	Feats []int
+}
+
+// Load reads the labelled handshakes of a run and maps each program to its
+// label at the given level: "program" keeps the process name, "stack" maps
+// it through the stacks file.
+func Load(runDir, stacksFile, level string) ([]Obs, error) {
+	out, err := sh.Out(runDir, nil, "duckdb", "-json", "-c", `SELECT s.ts, l.host, s.ja4, coalesce(s.ja4s, '') AS ja4s,
+		CAST(s."id.resp_p" AS VARCHAR) AS port, coalesce(s.server_name, '') AS sni, l.comm
+		FROM 'derived/ssl.parquet' s JOIN 'derived/labelled.parquet' l USING (uid)
+		WHERE s.ja4 IS NOT NULL ORDER BY s.ts, s.uid`)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w (run 'tlsinv process' and 'tlsinv label' first)", runDir, err)
+	}
+	var rows []struct {
+		TS                         float64
+		Host, JA4, JA4S, Port, SNI string
+		Comm                       string
+	}
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		return nil, err
+	}
+	var stacks map[string]string
+	switch level {
+	case "program":
+	case "stack":
+		if stacks, err = readStacks(stacksFile); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("label level %q: use program or stack", level)
+	}
+	obs := make([]Obs, 0, len(rows))
+	for _, r := range rows {
+		label := r.Comm
+		if stacks != nil {
+			var ok bool
+			if label, ok = stacks[r.Comm]; !ok {
+				return nil, fmt.Errorf("program %q has no stack in %s", r.Comm, stacksFile)
+			}
+		}
+		obs = append(obs, Obs{Host: r.Host, T: r.TS, Label: label, F: [nFeatures]string{r.JA4, r.JA4S, r.Port, r.SNI}})
+	}
+	return obs, nil
+}
+
+// readStacks reads program,stack lines.
+func readStacks(path string) (map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	records, err := csv.NewReader(f).ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	stacks := map[string]string{}
+	for i, r := range records {
+		if i == 0 && r[0] == "program" {
+			continue
+		}
+		if len(r) != 2 {
+			return nil, fmt.Errorf("%s line %d: want program,stack", path, i+1)
+		}
+		stacks[r[0]] = r[1]
+	}
+	return stacks, nil
+}
+
+// Dedup folds repeated observations of the same host, label and feature
+// values within one window of the given length into the first of them. A
+// client that calls the same target every few seconds is one piece of
+// evidence per window, not hundreds.
+func Dedup(obs []Obs, feats []int, window time.Duration) []Obs {
+	seen := map[string]bool{}
+	var out []Obs
+	for _, o := range obs {
+		key := o.Host + "\x00" + o.Label + "\x00" + strconv.FormatInt(int64(math.Floor(o.T/window.Seconds())), 10)
+		for _, f := range feats {
+			key += "\x00" + o.F[f]
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, o)
+	}
+	return out
+}
+
+// Split names, for each of the three parts, the hosts and the time span
+// whose observations belong to it. Parts must not overlap; nothing is drawn
+// at random.
+type Split struct {
+	Name      string `yaml:"name"`
+	Fit       Part   `yaml:"fit"`
+	Calibrate Part   `yaml:"calibrate"`
+	Test      Part   `yaml:"test"`
+}
+
+type Part struct {
+	Hosts []string `yaml:"hosts"`
+	From  string   `yaml:"from"`
+	Until string   `yaml:"until"`
+}
+
+func ReadSplit(path string) (Split, error) {
+	var s Split
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return s, err
+	}
+	if err := yaml.Unmarshal(data, &s); err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
+	if s.Name == "" {
+		return s, fmt.Errorf("%s: the split needs a name", path)
+	}
+	return s, nil
+}
+
+func (p Part) contains(o Obs) (bool, error) {
+	if len(p.Hosts) > 0 && !slices.Contains(p.Hosts, o.Host) {
+		return false, nil
+	}
+	for _, bound := range []struct {
+		value string
+		after bool
+	}{{p.From, true}, {p.Until, false}} {
+		if bound.value == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, bound.value)
+		if err != nil {
+			return false, err
+		}
+		limit := float64(t.UnixNano()) / 1e9
+		if bound.after && o.T < limit || !bound.after && o.T >= limit {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// Apply divides observations into the three parts and fails if one
+// observation would fall into two.
+func (s Split) Apply(obs []Obs) (fit, cal, test []Obs, err error) {
+	for _, o := range obs {
+		var in []string
+		for _, part := range []struct {
+			name string
+			p    Part
+			dst  *[]Obs
+		}{{"fit", s.Fit, &fit}, {"calibrate", s.Calibrate, &cal}, {"test", s.Test, &test}} {
+			ok, err := part.p.contains(o)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if ok {
+				*part.dst = append(*part.dst, o)
+				in = append(in, part.name)
+			}
+		}
+		if len(in) > 1 {
+			return nil, nil, nil, fmt.Errorf("split %s: an observation of %s at %.0f is in %s", s.Name, o.Host, o.T, strings.Join(in, " and "))
+		}
+	}
+	for _, part := range []struct {
+		name string
+		obs  []Obs
+	}{{"fit", fit}, {"calibrate", cal}, {"test", test}} {
+		if len(part.obs) == 0 {
+			return nil, nil, nil, fmt.Errorf("split %s: the %s part is empty", s.Name, part.name)
+		}
+	}
+	return fit, cal, test, nil
+}

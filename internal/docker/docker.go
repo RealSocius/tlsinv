@@ -16,12 +16,14 @@ import (
 const (
 	SensorImage = "tlsinv-sensor"
 	VerifyImage = "tlsinv-verify"
+	BoostImage  = "tlsinv-boost"
 	Sensor      = "tlsinv-sensor"
 )
 
 var dockerfiles = map[string]string{
 	SensorImage: "capture/Dockerfile",
 	VerifyImage: "evaluate/verify/Dockerfile",
+	BoostImage:  "resolve/boost/Dockerfile",
 }
 
 // Build builds an image from the Dockerfile embedded in the binary, so a host

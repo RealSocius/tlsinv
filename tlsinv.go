@@ -4,5 +4,5 @@ package tlsinv
 
 import "embed"
 
-//go:embed ground-truth/connect.bt capture/Dockerfile evaluate/*.sql evaluate/verify/Dockerfile
+//go:embed ground-truth/connect.bt capture/Dockerfile evaluate/*.sql evaluate/verify/Dockerfile resolve/boost/Dockerfile resolve/boost/boost.py
 var Files embed.FS

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/RealSocius/tlsinv/capture"
 	"github.com/RealSocius/tlsinv/evaluate"
@@ -17,6 +18,7 @@ import (
 	"github.com/RealSocius/tlsinv/internal/docker"
 	"github.com/RealSocius/tlsinv/internal/tui"
 	"github.com/RealSocius/tlsinv/kit"
+	"github.com/RealSocius/tlsinv/resolve"
 	"github.com/RealSocius/tlsinv/run"
 )
 
@@ -42,6 +44,9 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv process [--rebuild] <run>      records, pcaps -> derived/ssl.parquet;
                                         --rebuild keeps the old derived/ aside
   tlsinv label <run>                    join handshakes with oracle records
+  tlsinv resolve <run> --split <yaml> --stacks <csv> [--level stack] [--window 10m]
+                       [--resamples 2000] [--unit observation|host] [--seed 1] [--alpha 0]
+                                        fit, calibrate and test the resolver
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
   tlsinv inventory                      hosts and services of every server, as JSON
@@ -102,6 +107,8 @@ func dispatch(args []string) error {
 			return err
 		}
 		return graph(*format)
+	case "resolve":
+		return resolveRun(args[1:])
 	case "process", "label", "verify", "integrity":
 		rebuild := args[0] == "process" && len(args) > 1 && args[1] == "--rebuild"
 		if rebuild {
@@ -358,4 +365,39 @@ func serverCmd(args []string) error {
 	default:
 		return fmt.Errorf("unknown server command %q", args[0])
 	}
+}
+
+func resolveRun(args []string) error {
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: tlsinv resolve <run> --split <yaml> --stacks <csv>")
+	}
+	r, err := run.Resolve(args[0])
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("resolve", flag.ContinueOnError)
+	splitFile := fs.String("split", "", "which hosts and times form the fit, calibration and test part")
+	stacks := fs.String("stacks", "", "program,stack mapping for --level stack")
+	level := fs.String("level", "stack", "label level: stack or program")
+	window := fs.Duration("window", 10*time.Minute, "repeated observations within this window count once")
+	resamples := fs.Int("resamples", 2000, "bootstrap resamples")
+	unit := fs.String("unit", "observation", "bootstrap unit: observation or host")
+	seed := fs.Uint64("seed", 1, "bootstrap seed")
+	alpha := fs.Float64("alpha", 0, "fix the smoothing in advance instead of choosing it on the fit part")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *splitFile == "" {
+		return fmt.Errorf("resolve needs --split")
+	}
+	split, err := resolve.ReadSplit(*splitFile)
+	if err != nil {
+		return err
+	}
+	out, err := resolve.Evaluate(r, resolve.Options{Split: split, StacksCSV: *stacks, Level: *level, Window: *window,
+		Resamples: *resamples, Unit: *unit, Seed: *seed, Alpha: *alpha}, os.Stdout)
+	if err == nil {
+		fmt.Println("results in", out)
+	}
+	return err
 }

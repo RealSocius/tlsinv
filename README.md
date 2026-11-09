@@ -21,7 +21,7 @@ one measures it and reports it as a probability whose calibration is verifiable.
 ## How it fits together
 
 ```
-capture  ──records, pcaps──▶  ingest  ──ssl.parquet──▶  evaluate  ──▶  resolve (planned)
+capture  ──records, pcaps──▶  ingest  ──ssl.parquet──▶  evaluate  ──labelled──▶  resolve
                                    ▲
 ground-truth (optional oracle) ────┘           run: the on-disk format all steps share
 ```
@@ -33,7 +33,7 @@ ground-truth (optional oracle) ────┘           run: the on-disk format
 | Ingest | [`ingest/`](ingest/README.md) | Records into `derived/ssl.parquet`, Zeek with the JA4 plugin over the pcaps into `derived/pcap_ssl.parquet` |
 | Evaluate | [`evaluate/`](evaluate/README.md) | Labels, an independent JA4 recomputation, integrity checks |
 | Runs | [`run/`](run/README.md) | One sealed directory per recording; never overwritten |
-| Resolve | planned | Calibrated mapping from observation to software stack |
+| Resolve | [`resolve/`](resolve/README.md) | Naive Bayes and comparison models, calibrated and measured on separate parts of a run |
 
 ## Install
 
