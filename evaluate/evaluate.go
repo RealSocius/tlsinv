@@ -101,7 +101,27 @@ func Verify(r run.Run, out io.Writer) error {
 			return err
 		}
 	}
+	if err := os.MkdirAll(r.Path("derived", "tshark"), 0o755); err != nil {
+		return err
+	}
+	var dissect []string
+	for _, pcap := range pcaps {
+		name := run.DerivedName(pcap)
+		_, zeek := os.Stat(r.Path("derived", "ssl", name+".json"))
+		if _, err := os.Stat(r.Path("derived", "tshark", name+".csv")); err != nil && zeek == nil {
+			dissect = append(dissect, pcap)
+		}
+	}
+	if len(dissect) > 0 {
+		fmt.Fprintf(out, "tshark's own JA4 over %d pcaps …\n", len(dissect))
+		if err := dissector(r, dissect); err != nil {
+			return err
+		}
+	}
 	if err := sql(r, "verify.sql", out); err != nil {
+		return err
+	}
+	if err := sql(r, "tshark.sql", out); err != nil {
 		return err
 	}
 	bad, err := count(r, fmt.Sprintf("SELECT count(*) FROM 'derived/ja4_verify.parquet' WHERE verdict NOT IN ('match', '%s')", knownReferenceDefect))
@@ -219,6 +239,49 @@ func references(r run.Run, pcaps []string) error {
 			return err
 		}
 		if err := reference(string(output), name, r.Path("derived", "reference", name+".json")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dissector writes, per pcap, the JA4 that Wireshark's TLS dissector computes
+// itself (tls.handshake.ja4): a third implementation, besides the plugin and
+// FoxIO's Python script, for the cases where those two disagree. tshark stops
+// with an error at a partial last packet but has written what came before,
+// so its exit code is not a failure here; a missing handshake shows up as
+// "zeek only" in derived/ja4_tshark.parquet.
+func dissector(r run.Run, pcaps []string) error {
+	work, err := os.MkdirTemp("", "tlsinv-tshark-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	var list strings.Builder
+	for _, p := range pcaps {
+		fmt.Fprintf(&list, "%s %s\n", p, run.DerivedName(p))
+	}
+	if err := os.WriteFile(work+"/list", []byte(list.String()), 0o644); err != nil {
+		return err
+	}
+	workers, err := docker.Workers()
+	if err != nil {
+		return err
+	}
+	if _, err := sh.Out("", nil, "docker", "run", "--rm", "--entrypoint", "sh", "-v", r.Dir+":/run:ro", "-v", work+":/work",
+		docker.VerifyImage, "-c", `xargs -P `+workers+` -n 2 sh -c '
+			tshark -r "/run/$1" -Y "tls.handshake.type == 1" -T fields -E header=y -E separator=, -E quote=d \
+				-e ip.src -e ipv6.src -e tcp.srcport -e ip.dst -e ipv6.dst -e tcp.dstport -e tls.handshake.ja4 \
+				> "/work/$2.csv" 2> "/work/$2.err"; true' _ < /work/list`); err != nil {
+		return err
+	}
+	for _, pcap := range pcaps {
+		name := run.DerivedName(pcap)
+		data, err := os.ReadFile(work + "/" + name + ".csv")
+		if err != nil {
+			return fmt.Errorf("%s: tshark did not run: %w", pcap, err)
+		}
+		if err := os.WriteFile(r.Path("derived", "tshark", name+".csv"), data, 0o644); err != nil {
 			return err
 		}
 	}
