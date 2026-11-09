@@ -199,9 +199,12 @@ func sensorScript(iface, liveDir, recordDir, pcapDir, policy string, opts Option
 	tcpdump := `tcpdump -i ` + iface + ` -s 0 -Z root -G ` + strconv.Itoa(int(opts.Rotate.Seconds())) + ` -w '` + pcapDir + `/%Y%m%dT%H%M%SZ.pcap' 'tcp port 443'`
 	if s := opts.Sample; s != nil {
 		every, window := strconv.Itoa(int(time.Duration(s.Every).Seconds())), strconv.Itoa(int(time.Duration(s.For).Seconds()))
+		// -W ends tcpdump after the window's files, before it opens one more
+		// at the window's end; timeout ends a window joined midway.
+		files := strconv.Itoa(int((time.Duration(s.For) + opts.Rotate - 1) / opts.Rotate))
 		tcpdump = `while :; do
 	now=$(date +%s); start=$((now - now % ` + every + `)); end=$((start + ` + window + `))
-	[ "$now" -lt "$end" ] && timeout "$((end - now))" ` + tcpdump + `
+	[ "$now" -lt "$end" ] && timeout "$((end - now))" ` + strings.Replace(tcpdump, " -w ", " -W "+files+" -w ", 1) + `
 	sleep "$((start + ` + every + ` - $(date +%s)))"
 done`
 	}

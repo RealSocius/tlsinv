@@ -108,22 +108,28 @@ func Verify(r run.Run, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var failures []string
 	if bad > 0 {
-		return fmt.Errorf("%d handshakes disagree, see derived/ja4_verify.parquet", bad)
+		failures = append(failures, fmt.Sprintf("%d handshakes disagree with the reference, see derived/ja4_verify.parquet", bad))
 	}
 	records, err := r.Records()
-	if err != nil || len(records) == 0 {
-		return err
-	}
-	if err := sql(r, "coverage.sql", out); err != nil {
-		return err
-	}
-	mismatched, err := count(r, "SELECT count(*) FROM 'derived/coverage.parquet' WHERE verdict = 'mismatch'")
 	if err != nil {
 		return err
 	}
-	if mismatched > 0 {
-		return fmt.Errorf("%d handshakes have another JA4 in the records than in the pcap, see derived/coverage.parquet", mismatched)
+	if len(records) > 0 {
+		if err := sql(r, "coverage.sql", out); err != nil {
+			return err
+		}
+		mismatched, err := count(r, "SELECT count(*) FROM 'derived/coverage.parquet' WHERE verdict = 'mismatch'")
+		if err != nil {
+			return err
+		}
+		if mismatched > 0 {
+			failures = append(failures, fmt.Sprintf("%d handshakes have another JA4 in the records than in the pcap, see derived/coverage.parquet", mismatched))
+		}
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
 	}
 	return nil
 }
