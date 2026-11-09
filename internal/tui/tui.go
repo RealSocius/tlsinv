@@ -274,7 +274,7 @@ func (m model) hints() string {
 	case m.tab == tabLive:
 		return "←/→ pane · ↑/↓ select · space pause · c clear · tab next · ? help · q quit"
 	default:
-		return "←/→ pane · ↑/↓ select · / filter · r name host · L re-read every minute · R reload · tab next · ? help · q quit"
+		return "←/→ pane · ↑/↓ select · / filter · r name host · L live on/off · R reload · tab next · ? help · q quit"
 	}
 }
 
@@ -286,7 +286,7 @@ Servers    where you capture, and their runs with the steps each went through:
 
 Inventory  hosts | their connections | detail. A host's connections start
            with who calls it, then its own calls grouped by class.
-           r names a host, / filters, L re-reads every minute.
+           r names a host, / filters, L turns live off and on: live connections plus a sync every rotation.
 
 Live       the last minute from every recording run, seconds behind:
            classes | connections | detail. space pauses.
