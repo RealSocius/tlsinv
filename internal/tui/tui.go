@@ -286,10 +286,12 @@ Servers    where you capture, and their runs with the steps each went through:
 
 Inventory  hosts | their connections | detail. A host's connections start
            with who calls it, then its own calls grouped by class.
-           r names a host, / filters, L turns live off and on: live connections plus a sync every rotation.
+           r names a host, / filters, L turns live off and on: live
+           connections plus a sync every rotation.
 
-Live       the last minute from every recording run, seconds behind:
-           classes | connections | detail. space pauses.
+Live       every recording run, seconds behind: sources | calls | detail.
+           Hosts making the same calls fold into one fleet. Counts are the
+           last minute; space pauses, c clears.
 
 Map        who calls whom: internal hosts as fan-ins, external destinations
            by class. s switches between live and processed data.
