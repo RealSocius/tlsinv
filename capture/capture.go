@@ -52,10 +52,14 @@ type Options struct {
 	network, ownsRun bool
 }
 
-// Sample records pcaps for For at the start of every Every, aligned to UTC.
+// Sample records pcaps for For once in every Every, aligned to UTC, starting
+// at an offset drawn anew for every interval: a fixed phase could coincide
+// with jobs that run at the same minute every hour. The windows actually
+// recorded are the pcaps' names.
 type Sample struct {
-	Every Duration `json:"every"`
-	For   Duration `json:"for"`
+	Every  Duration `json:"every"`
+	For    Duration `json:"for"`
+	Offset string   `json:"offset"`
 }
 
 type Duration time.Duration
@@ -203,9 +207,11 @@ func sensorScript(iface, liveDir, recordDir, pcapDir, policy string, opts Option
 		// at the window's end; timeout ends a window joined midway.
 		files := strconv.Itoa(int((time.Duration(s.For) + opts.Rotate - 1) / opts.Rotate))
 		tcpdump = `while :; do
-	now=$(date +%s); start=$((now - now % ` + every + `)); end=$((start + ` + window + `))
+	now=$(date +%s); period=$((now - now % ` + every + `))
+	start=$((period + $(shuf -i 0-$((` + every + ` - ` + window + `)) -n 1))); end=$((start + ` + window + `))
+	[ "$now" -lt "$start" ] && sleep "$((start - now))" && now=$(date +%s)
 	[ "$now" -lt "$end" ] && timeout "$((end - now))" ` + strings.Replace(tcpdump, " -w ", " -W "+files+" -w ", 1) + `
-	sleep "$((start + ` + every + ` - $(date +%s)))"
+	sleep "$((period + ` + every + ` - $(date +%s)))"
 done`
 	}
 	return `set -u

@@ -46,6 +46,7 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv label <run>                    join handshakes with oracle records
   tlsinv resolve <run> --split <yaml> --stacks <csv> [--level stack] [--window 10m]
                        [--resamples 2000] [--unit observation|host] [--seed 1] [--alpha 0]
+                       [--holdout class,...]
                                         fit, calibrate and test the resolver
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
@@ -177,7 +178,7 @@ func captureCmd(args []string) error {
 		}
 		opts := capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native}
 		if *every != 0 || *window != 0 {
-			opts.Sample = &capture.Sample{Every: capture.Duration(*every), For: capture.Duration(*window)}
+			opts.Sample = &capture.Sample{Every: capture.Duration(*every), For: capture.Duration(*window), Offset: "random per interval"}
 		}
 		var r run.Run
 		var err error
@@ -384,6 +385,7 @@ func resolveRun(args []string) error {
 	unit := fs.String("unit", "observation", "bootstrap unit: observation or host")
 	seed := fs.Uint64("seed", 1, "bootstrap seed")
 	alpha := fs.Float64("alpha", 0, "fix the smoothing in advance instead of choosing it on the fit part")
+	holdout := fs.String("holdout", "", "comma-separated classes kept out of fitting and calibration (E4)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -395,9 +397,16 @@ func resolveRun(args []string) error {
 		return err
 	}
 	out, err := resolve.Evaluate(r, resolve.Options{Split: split, StacksCSV: *stacks, Level: *level, Window: *window,
-		Resamples: *resamples, Unit: *unit, Seed: *seed, Alpha: *alpha}, os.Stdout)
+		Resamples: *resamples, Unit: *unit, Seed: *seed, Alpha: *alpha, Holdout: splitList(*holdout)}, os.Stdout)
 	if err == nil {
 		fmt.Println("results in", out)
 	}
 	return err
+}
+
+func splitList(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +27,10 @@ type Options struct {
 	Seed      uint64
 	// Alpha fixes the smoothing in advance; 0 chooses it on the fit part.
 	Alpha float64
+	// Holdout classes are kept out of fitting and calibration and stay in the
+	// test part, where every prediction of them is wrong by construction
+	// (E4: how confident is the model about what it does not know).
+	Holdout []string
 }
 
 var models = []string{"nb", "nb-w1", "majority", "boost"}
@@ -50,18 +55,25 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out := r.Path("derived", "resolve", opts.Split.Name+"-"+opts.Level)
+	name := opts.Split.Name + "-" + opts.Level
+	for _, h := range opts.Holdout {
+		name += "-without-" + h
+	}
+	out := r.Path("derived", "resolve", name)
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}
 	config := map[string]any{"run": r.ID(), "tlsinv": code, "split": opts.Split, "stacks": opts.StacksCSV,
 		"level": opts.Level, "window": opts.Window.String(), "resamples": opts.Resamples, "unit": opts.Unit,
-		"seed": opts.Seed, "alpha_fixed": opts.Alpha, "handshakes": len(all)}
+		"seed": opts.Seed, "alpha_fixed": opts.Alpha, "holdout": opts.Holdout, "handshakes": len(all)}
 	var predictions, calibration, metrics, reliability, coverage, fitted []map[string]any
 	// Deduplicated once on the finest regime's features, so every regime
 	// predicts the same observations and the regimes can be compared.
 	fit, cal, test, err := opts.Split.Apply(Dedup(all, Regimes[len(Regimes)-1].Feats, opts.Window))
 	if err != nil {
+		return "", err
+	}
+	if fit, cal, err = withoutClasses(fit, cal, opts.Holdout); err != nil {
 		return "", err
 	}
 	config["parts"] = map[string]any{"fit": len(fit), "calibrate": len(cal), "test": len(test), "classes": classCounts(fit, cal, test)}
@@ -182,6 +194,26 @@ func fitAndPredict(name string, fit, cal, test []Obs, feats []int, fixedAlpha fl
 
 // pointMetrics are the statistics reported without an interval; the
 // headline ones, ECE with 15 bins among them, come from bootstrapped.
+func withoutClasses(fit, cal []Obs, classes []string) ([]Obs, []Obs, error) {
+	if len(classes) == 0 {
+		return fit, cal, nil
+	}
+	keep := func(obs []Obs) []Obs {
+		var out []Obs
+		for _, o := range obs {
+			if !slices.Contains(classes, o.Label) {
+				out = append(out, o)
+			}
+		}
+		return out
+	}
+	fit, cal = keep(fit), keep(cal)
+	if len(fit) == 0 || len(cal) == 0 {
+		return nil, nil, fmt.Errorf("holding out %v leaves an empty fit or calibration part", classes)
+	}
+	return fit, cal, nil
+}
+
 func pointMetrics(s []Scored) map[string]float64 {
 	out := map[string]float64{"n": float64(len(s))}
 	for _, m := range eceBins {
