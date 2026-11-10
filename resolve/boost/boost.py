@@ -14,6 +14,9 @@ def read(path):
 def main(work):
     fit, predict = read(f"{work}/fit.csv"), read(f"{work}/predict.csv")
     width = len(fit[0]) - 1
+    bad = [i for i, r in enumerate(predict) if len(r) < width]
+    if bad:
+        sys.exit(f"{len(bad)} prediction rows have fewer than {width} features, first: {bad[:3]} {[predict[i] for i in bad[:3]]}")
     codes = [{} for _ in range(width)]
     for row in fit:
         for j, value in enumerate(row[:width]):

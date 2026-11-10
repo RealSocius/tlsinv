@@ -70,7 +70,7 @@ func Process(r run.Run, out io.Writer) error {
 	if len(pcaps) > 0 {
 		// filename keeps the source pcap next to every record: a lab pcap is
 		// named after its machine, a site pcap after its hour.
-		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (regexp_extract(filename, '([^/]+)\.json$', 1) AS filename)
+		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (regexp_extract(filename, '([^/]+)\.json$', 1) AS filename, nullif(ja4, '') AS ja4)
 			FROM read_json_auto('derived/ssl/*.json', filename = true, union_by_name = true))
 			TO 'derived/pcap_ssl.parquet' (FORMAT parquet)`); err != nil {
 			return err
@@ -92,7 +92,10 @@ func Process(r run.Run, out io.Writer) error {
 			return err
 		}
 	}
-	if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (`+handshakes+`) TO 'derived/ssl.parquet' (FORMAT parquet)`); err != nil {
+	// Zeek writes an ssl record without JA4 when it saw the connection's TLS
+	// but not its ClientHello (B30); that is no fingerprint, so it is NULL here
+	// like a connection without TLS, not an empty value counted as one.
+	if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (nullif(ja4, '') AS ja4) FROM (`+handshakes+`)) TO 'derived/ssl.parquet' (FORMAT parquet)`); err != nil {
 		return err
 	}
 	count, err := sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", "SELECT count(*) FROM 'derived/ssl.parquet'")

@@ -140,6 +140,10 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 	if err := writeJSON(filepath.Join(out, "config.json"), config); err != nil {
 		return "", err
 	}
+	if err := writeJSON(filepath.Join(out, "model.json"), SavedModel{Run: r.ID(), Code: code, Level: opts.Level,
+		Window: opts.Window.String(), Alpha: opts.Alpha, Fit: fit, Calibrate: cal}); err != nil {
+		return "", err
+	}
 	for name, rows := range map[string][]map[string]any{"predictions": predictions, "calibration": calibration, "metrics": metrics,
 		"reliability": reliability, "coverage": coverage} {
 		if err := writeParquet(out, name, rows); err != nil {

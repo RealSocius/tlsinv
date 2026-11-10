@@ -47,6 +47,8 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv resolve <run> --split <yaml> --stacks <csv> [--level stack] [--window 10m]
                        [--resamples 2000] [--unit observation|host] [--seed 1] [--alpha 0]
                        [--holdout class,...]
+  tlsinv resolve apply <result dir> <run>
+                                        predict another run with a saved model
                                         fit, calibrate and test the resolver
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
@@ -369,6 +371,17 @@ func serverCmd(args []string) error {
 }
 
 func resolveRun(args []string) error {
+	if len(args) == 3 && args[0] == "apply" {
+		r, err := run.Resolve(args[2])
+		if err != nil {
+			return err
+		}
+		out, err := resolve.Apply(r, args[1], os.Stdout)
+		if err == nil {
+			fmt.Println("predictions in", out)
+		}
+		return err
+	}
 	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
 		return fmt.Errorf("usage: tlsinv resolve <run> --split <yaml> --stacks <csv>")
 	}

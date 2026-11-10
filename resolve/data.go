@@ -22,10 +22,10 @@ import (
 // Obs is one connection: where it came from, when, what the sensor saw and
 // what the oracle says opened it.
 type Obs struct {
-	Host  string
-	T     float64
-	Label string
-	F     [nFeatures]string
+	Host  string            `json:"host"`
+	T     float64           `json:"t"`
+	Label string            `json:"label"`
+	F     [nFeatures]string `json:"features"`
 }
 
 const (
