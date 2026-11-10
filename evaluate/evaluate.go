@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -333,10 +334,52 @@ func labMachines(r run.Run) ([]machine, error) {
 	if err := r.ReadMeta(&meta); err != nil {
 		return nil, err
 	}
-	if len(meta.Machines) == 0 {
-		return nil, errors.New("meta.json lists no machines: labels need oracle records and machine addresses, which only lab runs have")
+	if len(meta.Machines) > 0 {
+		return meta.Machines, nil
 	}
-	return meta.Machines, nil
+	return containerMachines(r)
+}
+
+// containerMachines takes the hosts of a run that recorded Docker networks
+// from its container maps (raw/containers.<UTC>.json): each container is a
+// host under its name. A redeploy that gives an address to another container
+// makes the maps disagree, and the run cannot be labelled by address alone.
+func containerMachines(r run.Run) ([]machine, error) {
+	maps, err := filepath.Glob(r.Path("raw", "containers.*.json"))
+	if err != nil {
+		return nil, err
+	}
+	if len(maps) == 0 {
+		return nil, errors.New("meta.json lists no machines and the run has no container maps: there are no host addresses to label by")
+	}
+	byIP := map[string]string{}
+	for _, path := range maps {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var networks []struct {
+			Containers map[string]struct{ Name, IPv4Address string }
+		}
+		if err := json.Unmarshal(data, &networks); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		for _, n := range networks {
+			for _, c := range n.Containers {
+				ip, _, _ := strings.Cut(c.IPv4Address, "/")
+				if prev, ok := byIP[ip]; ok && prev != c.Name {
+					return nil, fmt.Errorf("%s: %s is %s here and %s in an earlier map; a redeploy moved addresses", path, ip, c.Name, prev)
+				}
+				byIP[ip] = c.Name
+			}
+		}
+	}
+	machines := make([]machine, 0, len(byIP))
+	for ip, name := range byIP {
+		machines = append(machines, machine{Name: name, IP: ip})
+	}
+	sort.Slice(machines, func(i, j int) bool { return machines[i].IP < machines[j].IP })
+	return machines, nil
 }
 
 func sql(r run.Run, file string, w io.Writer) error {
