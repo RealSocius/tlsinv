@@ -53,7 +53,9 @@ type Regime struct {
 
 // Load reads the labelled handshakes of a run and maps each program to its
 // label at the given level: "program" keeps the process name, "stack" maps
-// it through the stacks file.
+// it through the stacks file. A stack can depend on the distribution
+// release, as wget's does (OpenSSL on Ubuntu 24.04, GnuTLS on 26.04); the
+// release of each host comes from the run's meta.json.
 func Load(runDir, stacksFile, level string) ([]Obs, error) {
 	out, err := sh.Out(runDir, nil, "duckdb", "-json", "-c", `SELECT s.ts, l.host, s.ja4, coalesce(s.ja4s, '') AS ja4s,
 		CAST(s."id.resp_p" AS VARCHAR) AS port, coalesce(s.server_name, '') AS sni, l.comm
@@ -80,13 +82,27 @@ func Load(runDir, stacksFile, level string) ([]Obs, error) {
 	default:
 		return nil, fmt.Errorf("label level %q: use program or stack", level)
 	}
+	var meta struct {
+		Machines []struct{ Name, Release string }
+	}
+	if data, err := os.ReadFile(runDir + "/meta.json"); err == nil {
+		if err := json.Unmarshal(data, &meta); err != nil {
+			return nil, err
+		}
+	}
+	release := map[string]string{}
+	for _, m := range meta.Machines {
+		release[m.Name] = m.Release
+	}
 	obs := make([]Obs, 0, len(rows))
 	for _, r := range rows {
 		label := r.Comm
 		if stacks != nil {
 			var ok bool
-			if label, ok = stacks[r.Comm]; !ok {
-				return nil, fmt.Errorf("program %q has no stack in %s", r.Comm, stacksFile)
+			if label, ok = stacks[r.Comm+"@"+release[r.Host]]; !ok {
+				if label, ok = stacks[r.Comm]; !ok {
+					return nil, fmt.Errorf("program %q on %s (release %q) has no stack in %s", r.Comm, r.Host, release[r.Host], stacksFile)
+				}
 			}
 		}
 		obs = append(obs, Obs{Host: r.Host, T: r.TS, Label: label, F: [nFeatures]string{r.JA4, r.JA4S, r.Port, r.SNI}})
@@ -94,7 +110,8 @@ func Load(runDir, stacksFile, level string) ([]Obs, error) {
 	return obs, nil
 }
 
-// readStacks reads program,stack lines.
+// readStacks reads program,stack[,release] lines; a line with a release
+// applies only to hosts of that release and takes precedence.
 func readStacks(path string) (map[string]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -110,10 +127,18 @@ func readStacks(path string) (map[string]string, error) {
 		if i == 0 && r[0] == "program" {
 			continue
 		}
-		if len(r) != 2 {
-			return nil, fmt.Errorf("%s line %d: want program,stack", path, i+1)
+		switch len(r) {
+		case 2:
+			stacks[r[0]] = r[1]
+		case 3:
+			key := r[0]
+			if r[2] != "" {
+				key += "@" + r[2]
+			}
+			stacks[key] = r[1]
+		default:
+			return nil, fmt.Errorf("%s line %d: want program,stack[,release]", path, i+1)
 		}
-		stacks[r[0]] = r[1]
 	}
 	return stacks, nil
 }
