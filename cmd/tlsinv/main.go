@@ -47,9 +47,9 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
   tlsinv resolve <run> --split <yaml> --stacks <csv> [--level stack] [--window 10m]
                        [--resamples 2000] [--unit observation|host] [--seed 1] [--alpha 0]
                        [--holdout class,...]
+                                        fit, calibrate and test the resolver
   tlsinv resolve apply <result dir> <run>
                                         predict another run with a saved model
-                                        fit, calibrate and test the resolver
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
   tlsinv inventory                      hosts and services of every server, as JSON

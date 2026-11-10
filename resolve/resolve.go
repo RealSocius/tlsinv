@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,12 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 	name := opts.Split.Name + "-" + opts.Level
 	for _, h := range opts.Holdout {
 		name += "-without-" + h
+	}
+	if opts.Alpha > 0 {
+		name += "-alpha-" + strconv.FormatFloat(opts.Alpha, 'g', -1, 64)
+	}
+	if opts.Unit != "observation" {
+		name += "-by-" + opts.Unit
 	}
 	out := r.Path("derived", "resolve", name)
 	if err := os.MkdirAll(out, 0o755); err != nil {
