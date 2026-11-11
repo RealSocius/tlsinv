@@ -342,8 +342,8 @@ func labMachines(r run.Run) ([]machine, error) {
 
 // containerMachines takes the hosts of a run that recorded Docker networks
 // from its container maps (raw/containers.<UTC>.json): each container is a
-// host under its name. A redeploy that gives an address to another container
-// makes the maps disagree, and the run cannot be labelled by address alone.
+// host under its name. An address the maps give to different containers (a
+// redeploy between them) cannot be attributed by address alone and is left out.
 func containerMachines(r run.Run) ([]machine, error) {
 	maps, err := filepath.Glob(r.Path("raw", "containers.*.json"))
 	if err != nil {
@@ -353,6 +353,7 @@ func containerMachines(r run.Run) ([]machine, error) {
 		return nil, errors.New("meta.json lists no machines and the run has no container maps: there are no host addresses to label by")
 	}
 	byIP := map[string]string{}
+	ambiguous := map[string]bool{}
 	for _, path := range maps {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -368,7 +369,7 @@ func containerMachines(r run.Run) ([]machine, error) {
 			for _, c := range n.Containers {
 				ip, _, _ := strings.Cut(c.IPv4Address, "/")
 				if prev, ok := byIP[ip]; ok && prev != c.Name {
-					return nil, fmt.Errorf("%s: %s is %s here and %s in an earlier map; a redeploy moved addresses", path, ip, c.Name, prev)
+					ambiguous[ip] = true
 				}
 				byIP[ip] = c.Name
 			}
@@ -376,6 +377,10 @@ func containerMachines(r run.Run) ([]machine, error) {
 	}
 	machines := make([]machine, 0, len(byIP))
 	for ip, name := range byIP {
+		if ambiguous[ip] {
+			fmt.Fprintf(os.Stderr, "%s belongs to different containers in the maps, left unlabelled\n", ip)
+			continue
+		}
 		machines = append(machines, machine{Name: name, IP: ip})
 	}
 	sort.Slice(machines, func(i, j int) bool { return machines[i].IP < machines[j].IP })
