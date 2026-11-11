@@ -109,8 +109,25 @@ func resolveNetwork(pattern string) (name, bridge string, err error) {
 
 // mapContainers writes the networks' containers and their addresses into
 // raw/containers.<UTC>.json.
+// A network removed while recording (a blue/green switch) is left out; its
+// containers are in the map written at start.
 func mapContainers(r run.Run, networks []string) error {
-	out, err := sh.Out("", nil, "docker", append([]string{"network", "inspect"}, networks...)...)
+	listed, err := sh.Out("", nil, "docker", "network", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return err
+	}
+	var present []string
+	for _, n := range networks {
+		if slices.Contains(strings.Fields(listed), n) {
+			present = append(present, n)
+		} else {
+			fmt.Fprintf(os.Stderr, "network %s no longer exists, left out of the container map\n", n)
+		}
+	}
+	if len(present) == 0 {
+		return nil
+	}
+	out, err := sh.Out("", nil, "docker", append([]string{"network", "inspect"}, present...)...)
 	if err != nil {
 		return err
 	}
