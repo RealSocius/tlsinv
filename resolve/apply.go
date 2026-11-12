@@ -30,15 +30,7 @@ type SavedModel struct {
 // Without labels, the source address stands for the host and the true class
 // is empty; repeated observations are folded in the model's window.
 func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
-	data, err := os.ReadFile(filepath.Join(modelDir, "model.json"))
-	if err != nil {
-		return "", err
-	}
-	var saved SavedModel
-	if err := json.Unmarshal(data, &saved); err != nil {
-		return "", err
-	}
-	window, err := time.ParseDuration(saved.Window)
+	saved, window, err := readSaved(modelDir)
 	if err != nil {
 		return "", err
 	}
@@ -84,6 +76,67 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 		return "", err
 	}
 	return out, writeParquet(out, "predictions", predictions)
+}
+
+// Test measures the saved model on the labelled handshakes of another run,
+// refitted from the saved lab data alone: nothing of the tested run is used
+// for fitting, calibrating or choosing alpha (D02, D79). Labels are mapped
+// to the model's level through opts.StacksCSV.
+func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string, error) {
+	if opts.Unit != "observation" && opts.Unit != "host" {
+		return "", fmt.Errorf("bootstrap unit %q: use observation or host", opts.Unit)
+	}
+	saved, window, err := readSaved(modelDir)
+	if err != nil {
+		return "", err
+	}
+	all, err := Load(r.Dir, opts.StacksCSV, saved.Level)
+	if err != nil {
+		return "", err
+	}
+	test := Dedup(all, Regimes[len(Regimes)-1].Feats, window)
+	fmt.Fprintf(progress, "%d test observations after folding repeats in %s\n", len(test), window)
+	code, err := run.CurrentCode()
+	if err != nil {
+		return "", err
+	}
+	opts.Alpha = saved.Alpha
+	name := "test-" + saved.Run + "-" + filepath.Base(modelDir)
+	if opts.Unit != "observation" {
+		name += "-by-" + opts.Unit
+	}
+	out := r.Path("derived", "resolve", name)
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return "", err
+	}
+	var res results
+	for _, reg := range Regimes {
+		for _, m := range models {
+			if err := res.add(reg, m, saved.Fit, saved.Calibrate, test, opts); err != nil {
+				return "", err
+			}
+		}
+	}
+	if err := writeJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
+		"model_run": saved.Run, "model_tlsinv": saved.Code, "level": saved.Level, "window": saved.Window, "stacks": opts.StacksCSV,
+		"resamples": opts.Resamples, "unit": opts.Unit, "seed": opts.Seed, "handshakes": len(all), "test": len(test),
+		"classes": classCounts(saved.Fit, saved.Calibrate, test), "fitted": res.fitted}); err != nil {
+		return "", err
+	}
+	return out, res.write(out)
+}
+
+func readSaved(modelDir string) (SavedModel, time.Duration, error) {
+	var saved SavedModel
+	data, err := os.ReadFile(filepath.Join(modelDir, "model.json"))
+	if err != nil {
+		return saved, 0, err
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return saved, 0, err
+	}
+	window, err := time.ParseDuration(saved.Window)
+	return saved, window, err
 }
 
 func loadUnlabelled(runDir string) ([]Obs, error) {

@@ -48,8 +48,9 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
                        [--resamples 2000] [--unit observation|host] [--seed 1] [--alpha 0]
                        [--holdout class,...]
                                         fit, calibrate and test the resolver
-  tlsinv resolve apply <result dir> <run>
-                                        predict another run with a saved model
+  tlsinv resolve apply <result dir> <run> [--stacks <csv> --unit observation|host]
+                                        predict another run with a saved model;
+                                        with --stacks, measure it on the run's labels
   tlsinv verify <run>                   recompute every JA4 independently
   tlsinv integrity <run> [host ip...]   checksums, hosts without JA4, gaps
   tlsinv inventory                      hosts and services of every server, as JSON
@@ -371,14 +372,29 @@ func serverCmd(args []string) error {
 }
 
 func resolveRun(args []string) error {
-	if len(args) == 3 && args[0] == "apply" {
+	if len(args) >= 3 && args[0] == "apply" {
 		r, err := run.Resolve(args[2])
 		if err != nil {
 			return err
 		}
-		out, err := resolve.Apply(r, args[1], os.Stdout)
+		fs := flag.NewFlagSet("resolve apply", flag.ContinueOnError)
+		stacks := fs.String("stacks", "", "program,stack mapping of the run's processes: measure on its labels instead of only predicting")
+		resamples := fs.Int("resamples", 2000, "bootstrap resamples")
+		unit := fs.String("unit", "observation", "bootstrap unit: observation or host")
+		seed := fs.Uint64("seed", 1, "bootstrap seed")
+		if err := fs.Parse(args[3:]); err != nil {
+			return err
+		}
+		if *stacks == "" {
+			out, err := resolve.Apply(r, args[1], os.Stdout)
+			if err == nil {
+				fmt.Println("predictions in", out)
+			}
+			return err
+		}
+		out, err := resolve.Test(r, args[1], resolve.Options{StacksCSV: *stacks, Resamples: *resamples, Unit: *unit, Seed: *seed}, os.Stdout)
 		if err == nil {
-			fmt.Println("predictions in", out)
+			fmt.Println("results in", out)
 		}
 		return err
 	}
