@@ -36,6 +36,8 @@ const usage = `tlsinv: passive asset discovery from TLS metadata
                                         docker:<network> records a network's bridge;
                                         several interfaces share one run
   tlsinv capture stop | status
+  tlsinv capture refresh                map the recorded networks' containers again and
+                                        follow blue/green switches (run by a timer)
   tlsinv oracle                         print one JSON line per connection (root)
   tlsinv run open <profile> <meta.json> open a run several sensors record into
   tlsinv run seal <run>                 seal it once recording is done
@@ -194,6 +196,19 @@ func captureCmd(args []string) error {
 			fmt.Println("run", r.Dir)
 		}
 		return err
+	case "refresh":
+		fs := flag.NewFlagSet("capture refresh", flag.ContinueOnError)
+		rotate := fs.Duration("rotate", capture.DefaultRotate, "close a pcap every interval")
+		every := fs.Duration("sample-every", 0, "record pcaps only at the start of every interval")
+		window := fs.Duration("sample-for", 0, "length of each pcap window")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		opts := capture.Options{Rotate: *rotate}
+		if *every != 0 || *window != 0 {
+			opts.Sample = &capture.Sample{Every: capture.Duration(*every), For: capture.Duration(*window), Offset: "random per interval"}
+		}
+		return capture.Refresh(opts)
 	case "stop":
 		return capture.Stop()
 	case "status":

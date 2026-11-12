@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RealSocius/tlsinv"
 	"github.com/RealSocius/tlsinv/internal/docker"
@@ -24,9 +25,14 @@ import (
 
 const knownReferenceDefect = "reference defect: signature_algorithms_cert"
 
+// A machine of a lab run holds its address for the whole run; a container
+// holds it from the map that shows it until the next one, so From and To are
+// set only for containers (Unix seconds, unset at the run's ends).
 type machine struct {
-	Name string `json:"name"`
-	IP   string `json:"ip"`
+	Name string   `json:"name"`
+	IP   string   `json:"ip"`
+	From *float64 `json:"valid_from,omitempty"`
+	To   *float64 `json:"valid_to,omitempty"`
 }
 
 // Label writes derived/labelled.parquet and derived/unlabelled.parquet.
@@ -50,7 +56,7 @@ func Label(r run.Run, out io.Writer) error {
 	}
 	var lines []string
 	for _, m := range machines {
-		line, err := json.Marshal(map[string]string{"host": m.Name, "ip": m.IP})
+		line, err := json.Marshal(map[string]any{"host": m.Name, "ip": m.IP, "valid_from": m.From, "valid_to": m.To})
 		if err != nil {
 			return err
 		}
@@ -341,9 +347,11 @@ func labMachines(r run.Run) ([]machine, error) {
 }
 
 // containerMachines takes the hosts of a run that recorded Docker networks
-// from its container maps (raw/containers.<UTC>.json): each container is a
-// host under its name. An address the maps give to different containers (a
-// redeploy between them) cannot be attributed by address alone and is left out.
+// from its container maps (raw/containers.<UTC>.json, at start, every
+// rotation and stop): each container is a host under its name. Between two
+// maps an address belongs to the container either of them shows it with; if
+// they show it with different containers (a redeploy in between), that
+// window is left unlabelled.
 func containerMachines(r run.Run) ([]machine, error) {
 	maps, err := filepath.Glob(r.Path("raw", "containers.*.json"))
 	if err != nil {
@@ -352,9 +360,17 @@ func containerMachines(r run.Run) ([]machine, error) {
 	if len(maps) == 0 {
 		return nil, errors.New("meta.json lists no machines and the run has no container maps: there are no host addresses to label by")
 	}
-	byIP := map[string]string{}
-	ambiguous := map[string]bool{}
-	for _, path := range maps {
+	sort.Strings(maps)
+	times := make([]float64, len(maps))
+	owners := make([]map[string]string, len(maps))
+	ips := map[string]bool{}
+	for i, path := range maps {
+		stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "containers."), ".json")
+		t, err := time.Parse("20060102T150405Z", stamp)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		times[i] = float64(t.Unix())
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
@@ -365,25 +381,56 @@ func containerMachines(r run.Run) ([]machine, error) {
 		if err := json.Unmarshal(data, &networks); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		owners[i] = map[string]string{}
 		for _, n := range networks {
 			for _, c := range n.Containers {
 				ip, _, _ := strings.Cut(c.IPv4Address, "/")
-				if prev, ok := byIP[ip]; ok && prev != c.Name {
-					ambiguous[ip] = true
-				}
-				byIP[ip] = c.Name
+				owners[i][ip], ips[ip] = c.Name, true
 			}
 		}
 	}
-	machines := make([]machine, 0, len(byIP))
-	for ip, name := range byIP {
-		if ambiguous[ip] {
-			fmt.Fprintf(os.Stderr, "%s belongs to different containers in the maps, left unlabelled\n", ip)
-			continue
+	var machines []machine
+	for ip := range ips {
+		var open *machine
+		for i := range maps {
+			name := owners[i][ip]
+			if i+1 < len(maps) {
+				if next := owners[i+1][ip]; name == "" {
+					name = next
+				} else if next != "" && next != name {
+					fmt.Fprintf(os.Stderr, "%s changes from %s to %s between two maps, left unlabelled there\n", ip, name, next)
+					name = ""
+				}
+			}
+			var from, to *float64
+			if i > 0 {
+				from = &times[i]
+			}
+			if i+1 < len(maps) {
+				to = &times[i+1]
+			}
+			if open != nil && open.Name == name {
+				open.To = to
+				continue
+			}
+			if open != nil {
+				machines = append(machines, *open)
+				open = nil
+			}
+			if name != "" {
+				open = &machine{Name: name, IP: ip, From: from, To: to}
+			}
 		}
-		machines = append(machines, machine{Name: name, IP: ip})
+		if open != nil {
+			machines = append(machines, *open)
+		}
 	}
-	sort.Slice(machines, func(i, j int) bool { return machines[i].IP < machines[j].IP })
+	sort.Slice(machines, func(i, j int) bool {
+		if machines[i].IP != machines[j].IP {
+			return machines[i].IP < machines[j].IP
+		}
+		return machines[j].From != nil && (machines[i].From == nil || *machines[i].From < *machines[j].From)
+	})
 	return machines, nil
 }
 

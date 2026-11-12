@@ -279,6 +279,9 @@ func Stop() error {
 	if len(names) == 0 {
 		return fmt.Errorf("no sensor is running")
 	}
+	if err := stopRefresh(); err != nil {
+		return err
+	}
 	owned := map[string][]string{}
 	for _, name := range names {
 		labels, err := sh.Line("", "docker", "container", "inspect", "-f",
@@ -353,6 +356,9 @@ func Status() (string, error) {
 	}
 	if oracleActive() {
 		lines = append(lines, "oracle running")
+	}
+	if refreshActive() {
+		lines = append(lines, "refresh every rotation")
 	}
 	return strings.Join(lines, "\n"), nil
 }

@@ -3,7 +3,8 @@
 -- connections of its neighbours; DISTINCT folds the copies. The join key is the
 -- four-tuple within a few seconds, never the file the record came from.
 
-CREATE TEMP TABLE machines AS SELECT * FROM read_json_auto('derived/machines.json');
+CREATE TEMP TABLE machines AS
+  SELECT * FROM read_json('derived/machines.json', columns = {host: 'VARCHAR', ip: 'VARCHAR', valid_from: 'DOUBLE', valid_to: 'DOUBLE'});
 CREATE TEMP TABLE ssl AS SELECT * FROM 'derived/ssl.parquet';
 CREATE TEMP TABLE oracle AS
   SELECT DISTINCT ts, saddr, sport, daddr, dport, pid, comm
@@ -13,6 +14,7 @@ CREATE TEMP TABLE joined AS
   SELECT s.uid, m.host, s.ja4, s.ja4s, s.server_name, o.comm
   FROM ssl s
   JOIN machines m ON m.ip = s."id.orig_h"
+   AND s.ts >= coalesce(m.valid_from, '-infinity'::DOUBLE) AND s.ts < coalesce(m.valid_to, 'infinity'::DOUBLE)
   LEFT JOIN oracle o
     ON o.saddr = s."id.orig_h" AND o.sport = s."id.orig_p"
    AND o.daddr = s."id.resp_h" AND o.dport = s."id.resp_p"
