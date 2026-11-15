@@ -92,6 +92,11 @@ func Process(r run.Run, out io.Writer) error {
 			return err
 		}
 	}
+	if streams["http"] > 0 {
+		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (nullif(ja4h, '') AS ja4h) FROM (`+recordsOf("http")+`)) TO 'derived/http.parquet' (FORMAT parquet)`); err != nil {
+			return err
+		}
+	}
 	// Zeek writes an ssl record without JA4 when it saw the connection's TLS
 	// but not its ClientHello (B30); that is no fingerprint, so it is NULL here
 	// like a connection without TLS, not an empty value counted as one.

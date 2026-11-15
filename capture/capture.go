@@ -155,7 +155,7 @@ func Start(iface string, opts Options) (run.Run, error) {
 
 // recordStreams are the Zeek logs kept as evidence; every other log is
 // rotated away and deleted, so the live directory stays bounded.
-var recordStreams = []string{"ssl", "capture_loss"}
+var recordStreams = []string{"ssl", "capture_loss", "http"}
 
 // zeekPolicy rotates Zeek's logs with the pcaps into dir as
 // <stream>.<UTC open time>.log. The rename is atomic, so every .log there is

@@ -5,7 +5,7 @@ record on the same interface:
 
 | | What | Where | Sealed |
 |---|---|---|---|
-| Zeek, live, every port | one record per TLS handshake (`ssl`) and per interval of capture loss (`capture_loss`), rotated every `--rotate` | `raw/zeek/<stream>.<UTC open>.log.gz` | yes |
+| Zeek, live, every port | one record per TLS handshake (`ssl`), per cleartext HTTP request with its JA4H (`http`) and per interval of capture loss (`capture_loss`), rotated every `--rotate` | `raw/zeek/<stream>.<UTC open>.log.gz` | yes |
 | tcpdump | TCP/443, full frames, rotated every `--rotate`; all the time, or with `--sample-every 1h --sample-for 5m` only in windows aligned to UTC | `raw/pcap/<UTC start>.pcap` | yes |
 | Zeek's open logs | the same records, seconds old, for the TUI's Live tab | `live/` | no |
 
