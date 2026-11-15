@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 
 	"github.com/RealSocius/tlsinv/internal/docker"
 	"github.com/RealSocius/tlsinv/internal/sh"
@@ -29,6 +30,9 @@ type provenance struct {
 }
 
 func Process(r run.Run, out io.Writer) error {
+	if err := keepOpenFileLimit(); err != nil {
+		return err
+	}
 	pcaps, err := r.Pcaps()
 	if err != nil {
 		return err
@@ -231,4 +235,16 @@ func zeek(r run.Run, pcaps []string, progress io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// keepOpenFileLimit passes Go's raised open-file limit on to duckdb: Go
+// restores the original soft limit (often 1024) for child processes unless the
+// program set the limit itself, and a long site run has thousands of record
+// files that duckdb opens at once.
+func keepOpenFileLimit() error {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		return err
+	}
+	return syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit)
 }
