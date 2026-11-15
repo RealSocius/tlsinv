@@ -321,7 +321,7 @@ func Stop() error {
 		}
 	}
 	for dir := range owned {
-		if err := (run.Run{Dir: dir}).EndRecording(); err != nil {
+		if err := (run.Run{Dir: dir}).SealAll(); err != nil {
 			return err
 		}
 	}

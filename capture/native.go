@@ -60,7 +60,7 @@ func stopNative() error {
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) == 2 && lines[1] == "true" {
-		return run.Run{Dir: lines[0]}.EndRecording()
+		return run.Run{Dir: lines[0]}.SealAll()
 	}
 	return nil
 }
