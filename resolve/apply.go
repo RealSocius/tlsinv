@@ -35,6 +35,10 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	code, err := run.CurrentCode()
+	if err != nil {
+		return "", err
+	}
 	obs, err := loadUnlabelled(r.Dir, window)
 	if err != nil {
 		return "", err
@@ -72,7 +76,7 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 			}
 		}
 	}
-	if err := writeJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "model": modelDir,
+	if err := writeJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
 		"model_run": saved.Run, "model_tlsinv": saved.Code, "window": saved.Window, "observations": len(obs)}); err != nil {
 		return "", err
 	}
