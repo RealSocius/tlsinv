@@ -1,4 +1,6 @@
-package kit
+// Package pipeline is the steps a run goes through after recording, on
+// whichever server holds it.
+package pipeline
 
 import (
 	"bytes"
@@ -12,6 +14,7 @@ import (
 	"github.com/RealSocius/tlsinv/evaluate"
 	"github.com/RealSocius/tlsinv/ingest"
 	"github.com/RealSocius/tlsinv/internal/duck"
+	"github.com/RealSocius/tlsinv/internal/server"
 	"github.com/RealSocius/tlsinv/run"
 )
 
@@ -59,7 +62,7 @@ var stepResults = map[Step]struct{ output, summary string }{
 			(SELECT count(*) FROM '` + run.Gaps + `') || ' gaps'`},
 }
 
-func Runs(s *Server) ([]RunInfo, error) {
+func Runs(s *server.Server) ([]RunInfo, error) {
 	runs, err := run.ListIn(s.DataDir())
 	if err != nil {
 		return nil, err
@@ -96,7 +99,7 @@ func Runs(s *Server) ([]RunInfo, error) {
 
 // RunStep runs one pipeline step and returns what it printed. A site run
 // knows no machines, so integrity expects the hosts named for the server.
-func RunStep(cfg *Config, s *Server, r run.Run, step Step) (string, error) {
+func RunStep(cfg *server.Config, s *server.Server, r run.Run, step Step) (string, error) {
 	var expected []string
 	if r.Profile() == "site" && step == StepIntegrity {
 		for ip := range s.Hosts {
@@ -107,23 +110,27 @@ func RunStep(cfg *Config, s *Server, r run.Run, step Step) (string, error) {
 		}
 	}
 	if s.Connection.Type == "ssh" {
-		return RemoteStep(cfg, s, r.ID(), step, expected...)
+		return server.RemoteStep(cfg, s, r.ID(), string(step), expected...)
 	}
 	var out bytes.Buffer
-	var err error
+	err := RunLocal(r, step, expected, &out)
+	return out.String(), err
+}
+
+// RunLocal runs one pipeline step on a run on this machine.
+func RunLocal(r run.Run, step Step, expected []string, out io.Writer) error {
 	switch step {
 	case StepProcess:
-		err = ingest.Process(r, &out)
+		return ingest.Process(r, out)
 	case StepLabel:
-		err = evaluate.Label(r, &out)
+		return evaluate.Label(r, out)
 	case StepVerify:
-		err = evaluate.Verify(r, &out)
+		return evaluate.Verify(r, out)
 	case StepIntegrity:
-		err = evaluate.Check(r, expected, &out)
+		return evaluate.Check(r, expected, out)
 	default:
-		err = fmt.Errorf("unknown step %q", step)
+		return fmt.Errorf("unknown step %q", step)
 	}
-	return out.String(), err
 }
 
 // Summary is one line on what a finished step found, for a status bar.
@@ -137,12 +144,12 @@ func Summary(r run.Run, step Step) (string, error) {
 
 // pcapCount is the run's pcaps, counted on disk for a local server and taken
 // from the last sync for an ssh server, whose pcaps stay where they are.
-func pcapCount(s *Server, r run.Run) (int, error) {
+func pcapCount(s *server.Server, r run.Run) (int, error) {
 	if s.Connection.Type == "local" {
 		pcaps, err := r.Pcaps()
 		return len(pcaps), err
 	}
-	data, err := os.ReadFile(r.Path(pcapCountFile))
+	data, err := os.ReadFile(r.Path(server.PcapCountFile))
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
@@ -154,9 +161,9 @@ func pcapCount(s *Server, r run.Run) (int, error) {
 
 // Refresh brings a server's processed data up to date: an ssh server syncs,
 // a local one processes the runs still recording.
-func Refresh(cfg *Config, s *Server, progress io.Writer) error {
+func Refresh(cfg *server.Config, s *server.Server, progress io.Writer) error {
 	if s.Connection.Type == "ssh" {
-		return Sync(cfg, s, progress)
+		return server.Sync(cfg, s, progress)
 	}
 	runs, err := Runs(s)
 	if err != nil {

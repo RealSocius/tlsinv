@@ -1,4 +1,4 @@
-package kit
+package topology
 
 import (
 	"fmt"
@@ -6,6 +6,22 @@ import (
 	"strings"
 	"time"
 )
+
+// LiveEvent is one handshake from a sensor's live Zeek, seconds after it
+// happened. It is for watching, not for evaluation: only the pcaps are sealed.
+type LiveEvent struct {
+	Time     time.Time   `json:"time"`
+	Server   string      `json:"server"`
+	From     string      `json:"from"`
+	FromPort int         `json:"from_port"`
+	FromName string      `json:"from_name"`
+	To       string      `json:"to"`
+	ToName   string      `json:"to_name"`
+	Port     int         `json:"port"`
+	SNI      string      `json:"sni"`
+	JA4      string      `json:"ja4"`
+	Client   Fingerprint `json:"client"`
+}
 
 // LiveEdges folds live handshakes into edges for as long as it is kept: an
 // edge, once seen, stays, so the order does not change with every poll, and
@@ -35,7 +51,7 @@ func NewLiveEdges(window time.Duration) *LiveEdges {
 
 // Add folds events in. A connection between two hosts that both run a sensor
 // is seen by both and counted once.
-func (l *LiveEdges) Add(cfg *Config, events []LiveEvent, now time.Time) {
+func (l *LiveEdges) Add(classes Classes, events []LiveEvent, now time.Time) {
 	for _, e := range events {
 		tuple := fmt.Sprintf("%s:%d>%s:%d", e.From, e.FromPort, e.To, e.Port)
 		if _, dup := l.seen[tuple]; dup {
@@ -47,7 +63,7 @@ func (l *LiveEdges) Add(cfg *Config, events []LiveEvent, now time.Time) {
 		if !ok {
 			internal := e.ToName != e.To || Internal(e.To, nil)
 			le = &LiveEdge{Edge: Edge{Server: e.Server, Live: true, From: e.From, FromName: e.FromName, To: e.To, ToName: e.ToName, SNI: e.SNI,
-				JA4: e.JA4, Client: e.Client, Internal: internal, Class: cfg.Classify(internal, e.SNI), First: e.Time},
+				JA4: e.JA4, Client: e.Client, Internal: internal, Class: classes.Classify(internal, e.SNI), First: e.Time},
 				addresses: map[string]bool{}}
 			l.edges[key] = le
 		}
@@ -74,7 +90,7 @@ func (l *LiveEdges) Add(cfg *Config, events []LiveEvent, now time.Time) {
 
 // Edges returns every edge, most important class first, with InWindow
 // counted up to now.
-func (l *LiveEdges) Edges(cfg *Config, now time.Time) []LiveEdge {
+func (l *LiveEdges) Edges(classes Classes, now time.Time) []LiveEdge {
 	byKey := map[string]LiveEdge{}
 	all := make([]Edge, 0, len(l.edges))
 	for key, le := range l.edges {
@@ -88,7 +104,7 @@ func (l *LiveEdges) Edges(cfg *Config, now time.Time) []LiveEdge {
 		byKey[key] = *le
 		all = append(all, le.Edge)
 	}
-	SortEdges(cfg, all)
+	SortEdges(classes, all)
 	out := make([]LiveEdge, 0, len(all))
 	for _, e := range all {
 		out = append(out, byKey[liveKey(e.Server, e.FromName, e.Target(), e.JA4)])
@@ -99,7 +115,7 @@ func (l *LiveEdges) Edges(cfg *Config, now time.Time) []LiveEdge {
 // MergeLive adds to a server's processed edges the live ones they do not have
 // yet, so the inventory shows a new connection within seconds and its
 // processed row replaces it once the run is processed.
-func MergeLive(cfg *Config, processed []Edge, live []LiveEdge) []Edge {
+func MergeLive(classes Classes, processed []Edge, live []LiveEdge) []Edge {
 	have := map[string]bool{}
 	for _, e := range processed {
 		have[e.From+"\x00"+e.callKey()] = true
@@ -110,7 +126,7 @@ func MergeLive(cfg *Config, processed []Edge, live []LiveEdge) []Edge {
 			merged = append(merged, e.Edge)
 		}
 	}
-	SortEdges(cfg, merged)
+	SortEdges(classes, merged)
 	return merged
 }
 

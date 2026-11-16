@@ -78,8 +78,8 @@ priority: [new, dependency, unknown-external, registry, os-updates]
 `tlsinv graph --format mermaid` (or `dot`) draws who calls whom with the same
 classes, for documents.
 
-All of it goes through [`kit/`](kit), which holds no UI code, so another front
-end can sit on the same backend.
+All of it goes through [`internal/`](internal) (server, store, topology, live,
+pipeline), which holds no UI code, so another front end can sit on the same backend.
 
 ## On a server
 

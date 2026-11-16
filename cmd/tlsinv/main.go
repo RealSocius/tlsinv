@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/RealSocius/tlsinv/capture"
-	"github.com/RealSocius/tlsinv/evaluate"
 	groundtruth "github.com/RealSocius/tlsinv/ground-truth"
 	"github.com/RealSocius/tlsinv/ingest"
 	"github.com/RealSocius/tlsinv/internal/docker"
+	"github.com/RealSocius/tlsinv/internal/pipeline"
+	"github.com/RealSocius/tlsinv/internal/server"
+	"github.com/RealSocius/tlsinv/internal/store"
+	"github.com/RealSocius/tlsinv/internal/topology"
 	"github.com/RealSocius/tlsinv/internal/tui"
-	"github.com/RealSocius/tlsinv/kit"
 	"github.com/RealSocius/tlsinv/resolve"
 	"github.com/RealSocius/tlsinv/run"
 )
@@ -127,28 +129,20 @@ func dispatch(args []string) error {
 		if err != nil {
 			return err
 		}
-		switch args[0] {
-		case "process":
-			if rebuild {
-				kept, err := r.SetDerivedAside()
-				if err != nil {
-					return err
-				}
-				fmt.Println("kept the previous derived/ as", kept)
+		if rebuild {
+			kept, err := r.SetDerivedAside()
+			if err != nil {
+				return err
 			}
-			err := ingest.Process(r, os.Stdout)
-			if errors.Is(err, ingest.ErrNothingCompleted) {
-				fmt.Println(err)
-				return nil
-			}
-			return err
-		case "label":
-			return evaluate.Label(r, os.Stdout)
-		case "verify":
-			return evaluate.Verify(r, os.Stdout)
-		default:
-			return evaluate.Check(r, args[2:], os.Stdout)
+			fmt.Println("kept the previous derived/ as", kept)
 		}
+		step := pipeline.Step(args[0])
+		err = pipeline.RunLocal(r, step, args[2:], os.Stdout)
+		if step == pipeline.StepProcess && errors.Is(err, ingest.ErrNothingCompleted) {
+			fmt.Println(err)
+			return nil
+		}
+		return err
 	default:
 		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
 	}
@@ -253,13 +247,13 @@ func isTerminal() bool {
 }
 
 func inventory() error {
-	cfg, err := kit.LoadConfig()
+	cfg, err := server.LoadConfig()
 	if err != nil {
 		return err
 	}
-	all := map[string][]kit.Host{}
+	all := map[string][]store.Host{}
 	for i := range cfg.Servers {
-		hosts, err := kit.Inventory(&cfg.Servers[i])
+		hosts, err := store.Inventory(&cfg.Servers[i])
 		if err != nil {
 			return err
 		}
@@ -304,19 +298,20 @@ func runCmd(args []string) error {
 }
 
 func graph(format string) error {
-	cfg, err := kit.LoadConfig()
+	cfg, err := server.LoadConfig()
 	if err != nil {
 		return err
 	}
-	var edges []kit.Edge
+	classes := cfg.Classes()
+	var edges []topology.Edge
 	for i := range cfg.Servers {
-		e, err := kit.Edges(cfg, &cfg.Servers[i])
+		e, err := store.Edges(classes, &cfg.Servers[i])
 		if err != nil {
 			return err
 		}
 		edges = append(edges, e...)
 	}
-	out, err := kit.Graph(cfg, edges, format)
+	out, err := topology.Graph(classes, topology.NewMap(edges), format)
 	if err != nil {
 		return err
 	}
@@ -328,7 +323,7 @@ func serverCmd(args []string) error {
 	if len(args) != 2 {
 		return fmt.Errorf("usage: tlsinv server test|deploy|start|stop|status|sync|remove <name>")
 	}
-	cfg, err := kit.LoadConfig()
+	cfg, err := server.LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -338,34 +333,34 @@ func serverCmd(args []string) error {
 	}
 	switch args[0] {
 	case "test":
-		checks, err := kit.Test(s)
+		checks, err := server.Test(s)
 		if err != nil {
 			return err
 		}
-		if failed := kit.PrintChecks(os.Stdout, checks); failed > 0 {
+		if failed := server.PrintChecks(os.Stdout, checks); failed > 0 {
 			return fmt.Errorf("%d checks failed", failed)
 		}
 		return nil
 	case "deploy":
-		binary, err := kit.LinuxBinary()
+		binary, err := server.LinuxBinary()
 		if err != nil {
 			return err
 		}
-		return kit.Deploy(s, binary, os.Stdout)
+		return server.Deploy(s, binary, os.Stdout)
 	case "start":
-		out, err := kit.Start(s)
+		out, err := server.Start(s)
 		fmt.Println(out)
 		return err
 	case "stop":
-		return kit.Stop(s)
+		return server.Stop(s)
 	case "status":
-		out, err := kit.Status(s)
+		out, err := server.Status(s)
 		fmt.Println(out)
 		return err
 	case "sync":
-		return kit.Sync(cfg, s, os.Stdout)
+		return server.Sync(cfg, s, os.Stdout)
 	case "remove":
-		return kit.Remove(s, os.Stdout)
+		return server.Remove(s, os.Stdout)
 	default:
 		return fmt.Errorf("unknown server command %q", args[0])
 	}

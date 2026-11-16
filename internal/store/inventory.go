@@ -1,4 +1,5 @@
-package kit
+// Package store reads the processed runs of a server from DuckDB.
+package store
 
 import (
 	"encoding/json"
@@ -11,18 +12,20 @@ import (
 	"time"
 
 	"github.com/RealSocius/tlsinv/internal/duck"
+	"github.com/RealSocius/tlsinv/internal/server"
+	"github.com/RealSocius/tlsinv/internal/topology"
 	"github.com/RealSocius/tlsinv/run"
 )
 
 // Service is, until the resolver exists, one JA4 fingerprint seen from a host.
 type Service struct {
-	JA4        string      `json:"ja4"`
-	Handshakes int         `json:"handshakes"`
-	First      time.Time   `json:"first"`
-	Last       time.Time   `json:"last"`
-	Labels     []string    `json:"labels"`
-	TalksTo    []string    `json:"talks_to"`
-	Client     Fingerprint `json:"client"`
+	JA4        string               `json:"ja4"`
+	Handshakes int                  `json:"handshakes"`
+	First      time.Time            `json:"first"`
+	Last       time.Time            `json:"last"`
+	Labels     []string             `json:"labels"`
+	TalksTo    []string             `json:"talks_to"`
+	Client     topology.Fingerprint `json:"client"`
 }
 
 type Host struct {
@@ -39,7 +42,7 @@ type Handshake struct {
 
 // Inventory lists every host the server's runs have seen, with the services
 // each one ran, newest activity first.
-func Inventory(s *Server) ([]Host, error) {
+func Inventory(s *server.Server) ([]Host, error) {
 	from, err := handshakeSource(s)
 	if err != nil || from == "" {
 		return nil, err
@@ -85,7 +88,7 @@ func Inventory(s *Server) ([]Host, error) {
 			return nil, err
 		}
 		h.Services = append(h.Services, Service{JA4: r.JA4, Handshakes: r.Handshakes, First: first, Last: last,
-			Labels: r.Labels, TalksTo: distinct(r.TalksTo), Client: ParseJA4(r.JA4)})
+			Labels: r.Labels, TalksTo: distinct(r.TalksTo), Client: topology.ParseJA4(r.JA4)})
 	}
 	list := make([]Host, 0, len(hosts))
 	for _, h := range hosts {
@@ -98,7 +101,7 @@ func Inventory(s *Server) ([]Host, error) {
 
 // Handshakes lists the handshakes behind one host, or behind one service of
 // it when ja4 is given, newest first.
-func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
+func Handshakes(s *server.Server, ip, ja4 string) ([]Handshake, error) {
 	from, err := handshakeSource(s)
 	if err != nil || from == "" {
 		return nil, err
@@ -131,7 +134,7 @@ func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
 // handshakeSource is the SQL for one row per handshake across all processed
 // runs of the server, with the oracle's label where a lab run has one. Empty
 // when nothing is processed yet.
-func handshakeSource(s *Server) (string, error) {
+func handshakeSource(s *server.Server) (string, error) {
 	ssl, err := filepath.Glob(filepath.Join(s.DataDir(), "*", run.SSL))
 	if err != nil || len(ssl) == 0 {
 		return "", err
@@ -176,7 +179,7 @@ func hostLess(a, b Host) bool {
 
 // machineNames maps addresses to the machine names lab runs record in
 // meta.json. A name given in the config still wins.
-func machineNames(s *Server) (map[string]string, error) {
+func machineNames(s *server.Server) (map[string]string, error) {
 	metas, err := filepath.Glob(filepath.Join(s.DataDir(), "*", run.MetaFile))
 	if err != nil {
 		return nil, err

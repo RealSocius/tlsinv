@@ -7,24 +7,25 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/RealSocius/tlsinv/kit"
+	"github.com/RealSocius/tlsinv/internal/pipeline"
+	"github.com/RealSocius/tlsinv/internal/server"
 )
 
 type serversView struct {
 	sel        int
 	runSel     int
 	runsPane   bool
-	runs       []kit.RunInfo
+	runs       []pipeline.RunInfo
 	runsErr    error
 	confirmDel bool
 }
 
 type runsMsg struct {
-	runs []kit.RunInfo
+	runs []pipeline.RunInfo
 	err  error
 }
 
-func (m model) selectedServer() *kit.Server {
+func (m model) selectedServer() *server.Server {
 	if len(m.cfg.Servers) == 0 {
 		return nil
 	}
@@ -37,7 +38,7 @@ func (m model) loadRuns() tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		runs, err := kit.Runs(s)
+		runs, err := pipeline.Runs(s)
 		return runsMsg{runs, err}
 	}
 }
@@ -46,7 +47,7 @@ func (v *serversView) clampRun() {
 	v.runSel = max(0, min(v.runSel, len(v.runs)-1))
 }
 
-var stepKeys = map[string]kit.Step{"p": kit.StepProcess, "l": kit.StepLabel, "v": kit.StepVerify, "i": kit.StepIntegrity}
+var stepKeys = map[string]pipeline.Step{"p": pipeline.StepProcess, "l": pipeline.StepLabel, "v": pipeline.StepVerify, "i": pipeline.StepIntegrity}
 
 func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 	if key != "d" {
@@ -100,15 +101,15 @@ func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 		m.status, m.statusErr = "✓ removed "+s.Name, false
 		return m, tea.Batch(m.loadRuns(), m.loadInventory())
 	case "a":
-		return m.runSteps(kit.Steps)
+		return m.runSteps(pipeline.Steps)
 	}
 	if step, ok := stepKeys[key]; ok {
-		return m.runSteps([]kit.Step{step})
+		return m.runSteps([]pipeline.Step{step})
 	}
 	return m, nil
 }
 
-func (m model) runSteps(steps []kit.Step) (tea.Model, tea.Cmd) {
+func (m model) runSteps(steps []pipeline.Step) (tea.Model, tea.Cmd) {
 	s := m.selectedServer()
 	if s == nil || len(m.servers.runs) == 0 {
 		m.status, m.statusErr = "select a server with runs first", true
@@ -124,12 +125,12 @@ func (m model) runSteps(steps []kit.Step) (tea.Model, tea.Cmd) {
 		var all strings.Builder
 		var summaries []string
 		for _, st := range steps {
-			out, err := kit.RunStep(m.cfg, s, r, st)
+			out, err := pipeline.RunStep(m.cfg, s, r, st)
 			fmt.Fprintf(&all, "── %s\n%s", st, out)
 			if err != nil {
 				return doneMsg{label: string(st) + " " + r.ID(), output: all.String(), err: fmt.Errorf("%w (o shows the output)", err), reload: true}
 			}
-			summary, err := kit.Summary(r, st)
+			summary, err := pipeline.Summary(r, st)
 			if err != nil {
 				return doneMsg{label: string(st) + " " + r.ID(), output: all.String(), err: err, reload: true}
 			}
@@ -176,7 +177,7 @@ func (v serversView) view(m model, width, height int) string {
 		for i, r := range v.runs {
 			line := fmt.Sprintf("%-18s %-5s %s %3d pcaps   %s       %s     %s        %s",
 				r.ID(), r.Profile(), padRight(stateText(r.State), 13), r.Pcaps,
-				mark(r.Done[kit.StepProcess]), mark(r.Done[kit.StepLabel]), mark(r.Done[kit.StepVerify]), mark(r.Done[kit.StepIntegrity]))
+				mark(r.Done[pipeline.StepProcess]), mark(r.Done[pipeline.StepLabel]), mark(r.Done[pipeline.StepVerify]), mark(r.Done[pipeline.StepIntegrity]))
 			if i == v.runSel && v.runsPane {
 				line = stySelected.Render("▸ ") + line
 			} else {
@@ -193,11 +194,11 @@ func (v serversView) view(m model, width, height int) string {
 		lipgloss.NewStyle().Width(width-leftWidth).Render(right.String()))
 }
 
-func stateText(s kit.RunState) string {
+func stateText(s pipeline.RunState) string {
 	switch s {
-	case kit.StateRecording:
+	case pipeline.StateRecording:
 		return styOK.Render("● recording")
-	case kit.StateAborted:
+	case pipeline.StateAborted:
 		return styFail.Render("✗ aborted")
 	default:
 		return styDim.Render("sealed")
@@ -211,9 +212,9 @@ func (m model) explainRun() model {
 		return m
 	}
 	switch r := m.servers.runs[m.servers.runSel]; r.State {
-	case kit.StateAborted:
+	case pipeline.StateAborted:
 		m.status, m.statusErr = "aborted: "+r.Aborted, true
-	case kit.StateRecording:
+	case pipeline.StateRecording:
 		m.status, m.statusErr = "still recording: steps use only the completed pcaps; watch it on the Live tab", false
 	default:
 		m.status, m.statusErr = "", false
@@ -238,29 +239,29 @@ func (m model) serverAction(key string) (tea.Model, tea.Cmd) {
 		summary := ""
 		switch key {
 		case "t":
-			var checks []kit.Check
-			checks, err = kit.Test(s)
-			failed := kit.PrintChecks(&out, checks)
+			var checks []server.Check
+			checks, err = server.Test(s)
+			failed := server.PrintChecks(&out, checks)
 			summary = fmt.Sprintf("%d of %d checks ok (o shows them)", len(checks)-failed, len(checks))
 			if err == nil && failed > 0 {
 				err = fmt.Errorf("%d checks failed (o shows them)", failed)
 			}
 		case "D":
 			var binary string
-			if binary, err = kit.LinuxBinary(); err == nil {
-				err = kit.Deploy(s, binary, &out)
+			if binary, err = server.LinuxBinary(); err == nil {
+				err = server.Deploy(s, binary, &out)
 			}
 			summary = "deployed"
 		case "s":
 			var res string
-			res, err = kit.Start(s)
+			res, err = server.Start(s)
 			summary = res
 		case "x":
-			err = kit.Stop(s)
+			err = server.Stop(s)
 			summary = "sensor stopped"
 		case "y":
-			err = kit.Sync(m.cfg, s, &out)
-			summary = kit.LastLine(out.String())
+			err = server.Sync(m.cfg, s, &out)
+			summary = server.LastLine(out.String())
 		}
 		return doneMsg{label: label, output: out.String(), summary: summary, err: err, reload: true}
 	})

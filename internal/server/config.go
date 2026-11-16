@@ -1,7 +1,6 @@
-// Package kit is the backend behind every human front end of tlsinv: the
-// servers you capture on, their runs, and the inventory built from them. It
-// holds no UI types, so a terminal UI and a web UI can share it.
-package kit
+// Package server is the configuration of the servers tlsinv captures on and
+// everything done to them: deploy, capture control, sync.
+package server
 
 import (
 	"errors"
@@ -10,6 +9,8 @@ import (
 	"path/filepath"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/RealSocius/tlsinv/internal/topology"
 )
 
 type Connection struct {
@@ -62,8 +63,8 @@ type Config struct {
 	Servers []Server `yaml:"servers"`
 	// Rules and Rank are the opinion: which connections belong to
 	// which class, and which classes matter most. Empty means the defaults.
-	Rules []Rule   `yaml:"classify,omitempty"`
-	Rank  []string `yaml:"priority,omitempty"`
+	Rules []topology.Rule `yaml:"classify,omitempty"`
+	Rank  []string        `yaml:"priority,omitempty"`
 	path  string
 }
 
@@ -116,6 +117,18 @@ func (c *Config) Save() error {
 
 func (c *Config) Path() string { return c.path }
 
+// Classes is the configured classification, the defaults where none is set.
+func (c *Config) Classes() topology.Classes {
+	classes := topology.Classes{Rules: c.Rules, Priority: c.Rank}
+	if len(classes.Rules) == 0 {
+		classes.Rules = topology.DefaultRules
+	}
+	if len(classes.Priority) == 0 {
+		classes.Priority = topology.DefaultPriority
+	}
+	return classes
+}
+
 func (c *Config) Server(name string) (*Server, error) {
 	for i := range c.Servers {
 		if c.Servers[i].Name == name {
@@ -165,4 +178,41 @@ func (s *Server) NameHost(ip, name string) {
 		return
 	}
 	s.Hosts[ip] = name
+}
+
+// DataDir is where the server's runs can be read on this machine: the runs
+// themselves for a local server, a cache of their meta.json and derived/ for
+// an ssh server. Raw data never leaves an ssh server.
+func (s *Server) DataDir() string {
+	if s.Connection.Type == "local" {
+		return s.Runs
+	}
+	return filepath.Join(cacheRoot(), s.Name)
+}
+
+func cacheRoot() string {
+	if dir := os.Getenv("XDG_CACHE_HOME"); dir != "" {
+		return filepath.Join(dir, "tlsinv")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		panic("tlsinv: no home directory for the cache: " + err.Error())
+	}
+	return filepath.Join(home, ".cache", "tlsinv")
+}
+
+// processor is the server that processes s's pcaps: s itself, or the one it
+// names under processing.
+func (c *Config) processor(s *Server) (*Server, error) {
+	if s.Processing == "" {
+		return s, nil
+	}
+	p, err := c.Server(s.Processing)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.requireSSH("processing"); err != nil {
+		return nil, err
+	}
+	return p, nil
 }

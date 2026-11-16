@@ -7,7 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/RealSocius/tlsinv/kit"
+	"github.com/RealSocius/tlsinv/internal/live"
+	"github.com/RealSocius/tlsinv/internal/topology"
 )
 
 const (
@@ -19,8 +20,8 @@ type liveView struct {
 	focus   int
 	source  int
 	edge    int
-	readers map[string]*kit.LiveReader
-	edges   *kit.LiveEdges
+	readers map[string]*live.Reader
+	edges   *topology.LiveEdges
 	err     error
 	polled  time.Time
 	gen     int
@@ -29,30 +30,30 @@ type liveView struct {
 
 type livePollMsg struct {
 	gen    int
-	events []kit.LiveEvent
+	events []topology.LiveEvent
 	err    error
 }
 
 type liveFeedTickMsg struct{ gen int }
 
 func newLiveView() liveView {
-	return liveView{readers: map[string]*kit.LiveReader{}, edges: kit.NewLiveEdges(liveWindow)}
+	return liveView{readers: map[string]*live.Reader{}, edges: topology.NewLiveEdges(liveWindow)}
 }
 
 func (m model) pollLive() tea.Cmd {
 	gen := m.live.gen
-	var readers []*kit.LiveReader
+	var readers []*live.Reader
 	for i := range m.cfg.Servers {
 		s := &m.cfg.Servers[i]
 		r, ok := m.live.readers[s.Name]
 		if !ok {
-			r = kit.NewLiveReader(s)
+			r = live.NewReader(s)
 			m.live.readers[s.Name] = r
 		}
 		readers = append(readers, r)
 	}
 	return func() tea.Msg {
-		var all []kit.LiveEvent
+		var all []topology.LiveEvent
 		var errs []string
 		for _, r := range readers {
 			events, err := r.Poll()
@@ -74,9 +75,9 @@ func liveTickCmd(gen int) tea.Cmd {
 	return tea.Tick(livePoll, func(time.Time) tea.Msg { return liveFeedTickMsg{gen} })
 }
 
-func (v *liveView) add(cfg *kit.Config, msg livePollMsg) {
+func (v *liveView) add(classes topology.Classes, msg livePollMsg) {
 	v.err, v.polled = msg.err, time.Now()
-	v.edges.Add(cfg, msg.events, v.polled)
+	v.edges.Add(classes, msg.events, v.polled)
 }
 
 func (v liveView) key(m model, key string) (tea.Model, tea.Cmd) {
@@ -84,7 +85,7 @@ func (v liveView) key(m model, key string) (tea.Model, tea.Cmd) {
 	case "space", " ":
 		m.live.paused = !m.live.paused
 	case "c":
-		m.live.edges, m.live.source, m.live.edge = kit.NewLiveEdges(liveWindow), 0, 0
+		m.live.edges, m.live.source, m.live.edge = topology.NewLiveEdges(liveWindow), 0, 0
 	case "left", "h", "esc":
 		m.live.focus = max(0, m.live.focus-1)
 	case "right", "l", "enter":
@@ -110,9 +111,9 @@ func (v *liveView) move(by int) {
 }
 
 // liveMapEdges are the edges of the last minute, counted over it.
-func (m model) liveMapEdges() []kit.Edge {
-	var edges []kit.Edge
-	for _, e := range m.live.edges.Edges(m.cfg, time.Now()) {
+func (m model) liveMapEdges() []topology.Edge {
+	var edges []topology.Edge
+	for _, e := range m.live.edges.Edges(m.cfg.Classes(), time.Now()) {
 		if e.InWindow > 0 {
 			e.Handshakes = e.InWindow
 			edges = append(edges, e.Edge)
@@ -123,7 +124,7 @@ func (m model) liveMapEdges() []kit.Edge {
 
 func (m model) renderLive(width, height int) string {
 	v := m.live
-	sources := kit.Sources(v.edges.Edges(m.cfg, time.Now()))
+	sources := topology.Sources(v.edges.Edges(m.cfg.Classes(), time.Now()))
 	total := 0
 	for _, s := range sources {
 		total += s.InWindow
@@ -169,7 +170,7 @@ func (m model) renderLive(width, height int) string {
 	detail := pane{title: "Detail", sel: -1}
 	detail.rows = []string{
 		styHeading.Render(src.Name + " → " + e.Target()),
-		styDim.Render(kit.Scope(e.Internal) + " · class " + e.Class),
+		styDim.Render(topology.Scope(e.Internal) + " · class " + e.Class),
 		"",
 		"address      " + addressText(e.Edge),
 		"server name  " + e.SNI,

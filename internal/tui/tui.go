@@ -1,5 +1,5 @@
 // Package tui is the terminal front end of tlsinv. It only displays and
-// dispatches; everything it does goes through package kit.
+// dispatches; the work happens in the other internal packages.
 package tui
 
 import (
@@ -11,7 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/RealSocius/tlsinv/kit"
+	"github.com/RealSocius/tlsinv/internal/server"
 )
 
 type tab int
@@ -26,7 +26,7 @@ const (
 var tabNames = []string{"Servers", "Inventory", "Live", "Map"}
 
 type model struct {
-	cfg           *kit.Config
+	cfg           *server.Config
 	width, height int
 	tab           tab
 	servers       serversView
@@ -46,7 +46,7 @@ type model struct {
 
 // Run starts the terminal UI and returns when the user quits.
 func Run() error {
-	cfg, err := kit.LoadConfig()
+	cfg, err := server.LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -126,7 +126,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.pollLive(), liveTickCmd(msg.gen))
 	case livePollMsg:
 		if msg.gen == m.live.gen {
-			m.live.add(m.cfg, msg)
+			m.live.add(m.cfg.Classes(), msg)
 		}
 		return m, nil
 	case tea.KeyPressMsg:

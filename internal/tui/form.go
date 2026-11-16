@@ -9,7 +9,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/RealSocius/tlsinv/kit"
+	"github.com/RealSocius/tlsinv/internal/server"
 )
 
 type field struct {
@@ -91,13 +91,13 @@ func (f serverForm) update(m model, msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (f serverForm) server() kit.Server {
+func (f serverForm) server() server.Server {
 	v := func(i int) string { return strings.TrimSpace(f.fields[i].input.Value()) }
-	return kit.Server{
+	return server.Server{
 		Name:       v(fieldName),
-		Connection: kit.Connection{Type: v(fieldType), Target: v(fieldTarget)},
+		Connection: server.Connection{Type: v(fieldType), Target: v(fieldTarget)},
 		Runs:       expandHome(v(fieldRuns)),
-		Capture:    kit.Capture{Interface: v(fieldInterface), Rotate: v(fieldRotate)},
+		Capture:    server.Capture{Interface: v(fieldInterface), Rotate: v(fieldRotate)},
 	}
 }
 

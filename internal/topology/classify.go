@@ -1,4 +1,6 @@
-package kit
+// Package topology is who calls whom: edges, their classes and the models
+// built from them. It does no I/O.
+package topology
 
 import (
 	"net/netip"
@@ -18,14 +20,14 @@ type Rule struct {
 // Classes in the order they matter, most important first. "new" is not a
 // rule: an edge is new when it first appeared within NewWindow of now, and
 // the server has data from before that, so a first run is not all new.
-var defaultPriority = []string{ClassNew, "dependency", "unknown-external", "registry", "code-hosting", "os-updates"}
+var DefaultPriority = []string{ClassNew, "dependency", "unknown-external", "registry", "code-hosting", "os-updates"}
 
 const (
 	ClassNew  = "new"
 	NewWindow = 24 * time.Hour
 )
 
-var defaultRules = []Rule{
+var DefaultRules = []Rule{
 	{Scope: "internal", Class: "dependency"},
 	{SNI: "*.ubuntu.com", Class: "os-updates"},
 	{SNI: "registry-1.docker.io", Class: "registry"},
@@ -36,26 +38,16 @@ var defaultRules = []Rule{
 	{Scope: "external", Class: "unknown-external"},
 }
 
-func (c *Config) rules() []Rule {
-	if len(c.Rules) > 0 {
-		return c.Rules
-	}
-	return defaultRules
-}
-
-// Priority is the configured order of classes, or the default one.
-func (c *Config) Priority() []string {
-	if len(c.Rank) > 0 {
-		return c.Rank
-	}
-	return defaultPriority
+type Classes struct {
+	Rules    []Rule
+	Priority []string
 }
 
 // Classify names the class of a connection to the destination dst with
 // server name sni. internal says whether dst belongs to our own network.
-func (c *Config) Classify(internal bool, sni string) string {
+func (c Classes) Classify(internal bool, sni string) string {
 	scope := Scope(internal)
-	for _, r := range c.rules() {
+	for _, r := range c.Rules {
 		if r.Scope != "" && r.Scope != scope {
 			continue
 		}
@@ -87,11 +79,11 @@ func Internal(addr string, known map[string]string) bool {
 }
 
 // Rank orders a class by priority; unknown classes come last.
-func (c *Config) RankOf(class string) int {
-	for i, p := range c.Priority() {
+func (c Classes) RankOf(class string) int {
+	for i, p := range c.Priority {
 		if p == class {
 			return i
 		}
 	}
-	return len(c.Priority())
+	return len(c.Priority)
 }

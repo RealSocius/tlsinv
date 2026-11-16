@@ -3,18 +3,20 @@ package tui
 import (
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/RealSocius/tlsinv/capture"
-	"github.com/RealSocius/tlsinv/kit"
+	"github.com/RealSocius/tlsinv/internal/pipeline"
+	"github.com/RealSocius/tlsinv/internal/server"
+	"github.com/RealSocius/tlsinv/internal/store"
+	"github.com/RealSocius/tlsinv/internal/topology"
 )
 
 type inventoryView struct {
-	edges     map[string][]kit.Edge
+	edges     map[string][]topology.Edge
 	errs      map[string]error
 	focus     int
 	host      int
@@ -29,19 +31,19 @@ type inventoryView struct {
 	refreshing string
 	refreshed  map[string]time.Time
 	refreshErr map[string]error
-	recent     []kit.Handshake
+	recent     []store.Handshake
 	recentFor  string
 	recentErr  error
 }
 
 type inventoryMsg struct {
-	edges map[string][]kit.Edge
+	edges map[string][]topology.Edge
 	errs  map[string]error
 }
 
 type handshakesMsg struct {
 	key  string
-	rows []kit.Handshake
+	rows []store.Handshake
 	err  error
 }
 
@@ -53,7 +55,7 @@ type refreshMsg struct {
 }
 
 func newInventoryView() inventoryView {
-	return inventoryView{edges: map[string][]kit.Edge{}, errs: map[string]error{}, live: true,
+	return inventoryView{edges: map[string][]topology.Edge{}, errs: map[string]error{}, live: true,
 		refreshed: map[string]time.Time{}, refreshErr: map[string]error{}}
 }
 
@@ -75,16 +77,16 @@ func (m model) refreshDue() (model, tea.Cmd) {
 		m.inventory.refreshing = s.Name
 		cfg := m.cfg
 		return m, func() tea.Msg {
-			return refreshMsg{server: s.Name, err: kit.Refresh(cfg, &s, io.Discard)}
+			return refreshMsg{server: s.Name, err: pipeline.Refresh(cfg, &s, io.Discard)}
 		}
 	}
 	return m, nil
 }
 
 // liveEdgesOf are the live edges of one server.
-func (m model) liveEdgesOf(server string) []kit.LiveEdge {
-	var edges []kit.LiveEdge
-	for _, e := range m.live.edges.Edges(m.cfg, time.Now()) {
+func (m model) liveEdgesOf(server string) []topology.LiveEdge {
+	var edges []topology.LiveEdge
+	for _, e := range m.live.edges.Edges(m.cfg.Classes(), time.Now()) {
 		if e.Server == server {
 			edges = append(edges, e)
 		}
@@ -93,12 +95,12 @@ func (m model) liveEdgesOf(server string) []kit.LiveEdge {
 }
 
 func (m model) loadInventory() tea.Cmd {
-	cfg := m.cfg
-	servers := append([]kit.Server(nil), cfg.Servers...)
+	classes := m.cfg.Classes()
+	servers := append([]server.Server(nil), m.cfg.Servers...)
 	return func() tea.Msg {
-		msg := inventoryMsg{edges: map[string][]kit.Edge{}, errs: map[string]error{}}
+		msg := inventoryMsg{edges: map[string][]topology.Edge{}, errs: map[string]error{}}
 		for i := range servers {
-			msg.edges[servers[i].Name], msg.errs[servers[i].Name] = kit.Edges(cfg, &servers[i])
+			msg.edges[servers[i].Name], msg.errs[servers[i].Name] = store.Edges(classes, &servers[i])
 		}
 		return msg
 	}
@@ -112,45 +114,22 @@ func (v *inventoryView) load(msg inventoryMsg) {
 	v.edges, v.errs, v.loadedAt = msg.edges, msg.errs, time.Now()
 }
 
-// invHost is one host of one server, with what it calls and what calls it.
-type invHost struct {
-	server, ip, name string
-	out, in          []kit.Edge
-}
-
 // hosts are the hosts of every server from its processed runs and, with
 // live on, the live edges not processed yet.
-func (m model) hosts() []invHost {
+func (m model) hosts() []topology.Host {
 	v := m.inventory
-	var list []invHost
+	var list []topology.Host
 	needle := strings.ToLower(v.filter)
 	for _, s := range m.cfg.Servers {
 		edges := v.edges[s.Name]
 		if v.live {
-			edges = kit.MergeLive(m.cfg, edges, m.liveEdgesOf(s.Name))
+			edges = topology.MergeLive(m.cfg.Classes(), edges, m.liveEdgesOf(s.Name))
 		}
-		byIP := map[string]*invHost{}
-		get := func(ip, name string) *invHost {
-			if h, ok := byIP[ip]; ok {
-				return h
-			}
-			byIP[ip] = &invHost{server: s.Name, ip: ip, name: name}
-			return byIP[ip]
-		}
-		for _, e := range edges {
-			get(e.From, e.FromName).out = append(get(e.From, e.FromName).out, e)
-			if e.Internal {
-				get(e.To, e.ToName).in = append(get(e.To, e.ToName).in, e)
+		for _, h := range topology.Hosts(s.Name, edges) {
+			if needle == "" || strings.Contains(strings.ToLower(h.Name+" "+h.IP), needle) {
+				list = append(list, h)
 			}
 		}
-		var hs []invHost
-		for _, h := range byIP {
-			if needle == "" || strings.Contains(strings.ToLower(h.name+" "+h.ip), needle) {
-				hs = append(hs, *h)
-			}
-		}
-		sort.Slice(hs, func(i, j int) bool { return hs[i].name < hs[j].name })
-		list = append(list, hs...)
 	}
 	return list
 }
@@ -166,21 +145,21 @@ const (
 type invItem struct {
 	kind  itemKind
 	title string
-	edge  kit.Edge
+	edge  topology.Edge
 }
 
 // items is what the host does: who calls it first, then its own calls,
 // grouped by class in priority order.
-func (m model) items(h invHost) []invItem {
+func (m model) items(h topology.Host) []invItem {
 	var items []invItem
-	if len(h.in) > 0 {
+	if len(h.In) > 0 {
 		items = append(items, invItem{kind: itemHeading, title: "called by"})
-		for _, e := range h.in {
+		for _, e := range h.In {
 			items = append(items, invItem{kind: itemIn, edge: e})
 		}
 	}
 	class := ""
-	for _, e := range h.out {
+	for _, e := range h.Out {
 		if e.ClassOf() != class {
 			class = e.ClassOf()
 			items = append(items, invItem{kind: itemHeading, title: class})
@@ -221,7 +200,7 @@ func (v inventoryView) key(m model, key string) (tea.Model, tea.Cmd) {
 	case "r":
 		if len(hosts) > 0 {
 			h := hosts[min(m.inventory.host, len(hosts)-1)]
-			f := newRenameForm(h.server, h.ip, h.name)
+			f := newRenameForm(h.Server, h.IP, h.Name)
 			m.rename = &f
 			return m, f.input.Focus()
 		}
@@ -286,10 +265,10 @@ func (m model) nextItem(by int) int {
 }
 
 // selected is the host and the connection under the cursor, if any.
-func (m model) selected() (invHost, *invItem, bool) {
+func (m model) selected() (topology.Host, *invItem, bool) {
 	hosts := m.hosts()
 	if len(hosts) == 0 {
-		return invHost{}, nil, false
+		return topology.Host{}, nil, false
 	}
 	h := hosts[min(m.inventory.host, len(hosts)-1)]
 	items := m.items(h)
@@ -300,7 +279,7 @@ func (m model) selected() (invHost, *invItem, bool) {
 	return h, &it, true
 }
 
-func edgeKey(e kit.Edge) string { return e.Server + "|" + e.From + "|" + e.To + "|" + e.JA4 }
+func edgeKey(e topology.Edge) string { return e.Server + "|" + e.From + "|" + e.To + "|" + e.JA4 }
 
 // loadRecent fetches the handshakes behind the selected connection.
 func (m model) loadRecent() tea.Cmd {
@@ -314,8 +293,8 @@ func (m model) loadRecent() tea.Cmd {
 	}
 	e := it.edge
 	return func() tea.Msg {
-		rows, err := kit.Handshakes(s, e.From, e.JA4)
-		var match []kit.Handshake
+		rows, err := store.Handshakes(s, e.From, e.JA4)
+		var match []store.Handshake
 		for _, r := range rows {
 			if r.Dst == e.To {
 				match = append(match, r)
@@ -364,12 +343,12 @@ func (m model) renderInventory(width, height int) string {
 
 	hp := pane{title: "Hosts", sel: min(v.host, len(hosts)-1)}
 	for _, h := range hosts {
-		hp.rows = append(hp.rows, fmt.Sprintf("%s %s", padRight(h.name, 16), styDim.Render(fmt.Sprintf("↑%d ↓%d", len(h.out), len(h.in)))))
+		hp.rows = append(hp.rows, fmt.Sprintf("%s %s", padRight(h.Name, 16), styDim.Render(fmt.Sprintf("↑%d ↓%d", len(h.Out), len(h.In)))))
 	}
 	h := hosts[hp.sel]
 
 	items := m.items(h)
-	ip := pane{title: "Connections · " + h.name, sel: min(v.item, max(0, len(items)-1))}
+	ip := pane{title: "Connections · " + h.Name, sel: min(v.item, max(0, len(items)-1))}
 	for _, it := range items {
 		switch it.kind {
 		case itemHeading:
@@ -411,7 +390,7 @@ func (m model) renderInventory(width, height int) string {
 	return head + "\n" + renderPanes([3]pane{hp, ip, dp}, v.focus, width, height-1)
 }
 
-func edgeDetail(e kit.Edge) []string {
+func edgeDetail(e topology.Edge) []string {
 	process := styDim.Render("unknown (only lab runs have an oracle)")
 	switch {
 	case len(e.Processes) > 1:
@@ -421,7 +400,7 @@ func edgeDetail(e kit.Edge) []string {
 	}
 	rows := []string{
 		styHeading.Render(e.FromName + " → " + e.Target()),
-		styDim.Render(kit.Scope(e.Internal) + " · class " + e.Class),
+		styDim.Render(topology.Scope(e.Internal) + " · class " + e.Class),
 		"",
 		"process      " + process,
 		"address      " + addressText(e),
@@ -437,7 +416,7 @@ func edgeDetail(e kit.Edge) []string {
 }
 
 // seenText is how often an edge was seen; a live edge says so instead.
-func seenText(e kit.Edge) string {
+func seenText(e topology.Edge) string {
 	if e.Live {
 		return styWarn.Render(fmt.Sprintf("live %d×", e.Handshakes))
 	}
@@ -447,12 +426,12 @@ func seenText(e kit.Edge) string {
 func describeAll(labels []string) string {
 	described := make([]string, len(labels))
 	for i, l := range labels {
-		described[i] = kit.DescribeProcess(l)
+		described[i] = topology.DescribeProcess(l)
 	}
 	return strings.Join(described, ", ")
 }
 
-func addressText(e kit.Edge) string {
+func addressText(e topology.Edge) string {
 	if e.Addresses > 1 {
 		return fmt.Sprintf("%s and %d more (one name, several addresses)", e.To, e.Addresses-1)
 	}

@@ -2,10 +2,9 @@ package tui
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
-	"github.com/RealSocius/tlsinv/kit"
+	"github.com/RealSocius/tlsinv/internal/topology"
 )
 
 type mapView struct {
@@ -27,18 +26,18 @@ func (v mapView) key(m model, key string) model {
 
 // mapEdges is the live minute while a run is recording, the processed runs
 // otherwise or when chosen.
-func (m model) mapEdges() ([]kit.Edge, string) {
+func (m model) mapEdges() ([]topology.Edge, string) {
 	if !m.mapv.processed {
 		if live := m.liveMapEdges(); len(live) > 0 {
-			kit.SortEdges(m.cfg, live)
+			topology.SortEdges(m.cfg.Classes(), live)
 			return live, "live, last minute"
 		}
 	}
-	var all []kit.Edge
+	var all []topology.Edge
 	for _, e := range m.inventory.edges {
 		all = append(all, e...)
 	}
-	kit.SortEdges(m.cfg, all)
+	topology.SortEdges(m.cfg.Classes(), all)
 	return all, "processed runs"
 }
 
@@ -48,61 +47,30 @@ func (m model) renderMap(width, height int) string {
 	if len(edges) == 0 {
 		return head + "\n" + styDim.Render("Nothing to draw yet: start a capture for live data, or process a run.")
 	}
-	links := kit.Links(edges)
+	tm := topology.NewMap(edges)
 	var lines []string
 
 	lines = append(lines, "", styHeading.Render("internal"))
-	byTarget := map[string][]kit.Link{}
-	var targets []string
-	for _, l := range links {
-		if !l.Internal {
-			continue
-		}
-		if _, ok := byTarget[l.To]; !ok {
-			targets = append(targets, l.To)
-		}
-		byTarget[l.To] = append(byTarget[l.To], l)
-	}
-	sort.Strings(targets)
-	if len(targets) == 0 {
+	if len(tm.Internal) == 0 {
 		lines = append(lines, styDim.Render("  no host calls another host"))
 	}
-	for _, t := range targets {
-		lines = append(lines, fanIn(byTarget[t], t)...)
+	for _, f := range tm.Internal {
+		lines = append(lines, fanIn(f)...)
 		lines = append(lines, "")
 	}
 
-	byClass := map[string]map[string][]string{}
-	counts := map[string]int{}
-	for _, l := range links {
-		if l.Internal {
-			continue
-		}
-		if byClass[l.Class] == nil {
-			byClass[l.Class] = map[string][]string{}
-		}
-		byClass[l.Class][l.To] = append(byClass[l.Class][l.To], l.From)
-		counts[l.Class+"|"+l.To] += l.Handshakes
-	}
-	for _, class := range append(m.cfg.Priority(), "unclassified") {
-		dests := byClass[class]
+	for _, class := range append(m.cfg.Classes().Priority, "unclassified") {
+		dests := tm.External[class]
 		if len(dests) == 0 {
 			continue
 		}
 		lines = append(lines, styHeading.Render("external · "+class))
-		var names []string
-		for d := range dests {
-			names = append(names, d)
-		}
-		sort.Strings(names)
-		for _, d := range names {
-			from := dests[d]
-			sort.Strings(from)
-			who := strings.Join(from, ", ")
-			if len(from) > 4 {
-				who = fmt.Sprintf("%s, … (%d hosts)", strings.Join(from[:3], ", "), len(from))
+		for _, d := range dests {
+			who := strings.Join(d.From, ", ")
+			if len(d.From) > 4 {
+				who = fmt.Sprintf("%s, … (%d hosts)", strings.Join(d.From[:3], ", "), len(d.From))
 			}
-			lines = append(lines, truncate(fmt.Sprintf("  %s ──▶ %s %s", padRight(who, 40), d, styDim.Render(fmt.Sprintf("%d×", counts[class+"|"+d]))), width))
+			lines = append(lines, truncate(fmt.Sprintf("  %s ──▶ %s %s", padRight(who, 40), d.Name, styDim.Render(fmt.Sprintf("%d×", d.Handshakes))), width))
 		}
 		lines = append(lines, "")
 	}
@@ -113,8 +81,8 @@ func (m model) renderMap(width, height int) string {
 }
 
 // fanIn draws several hosts calling one target, the arrow on the middle row.
-func fanIn(ls []kit.Link, target string) []string {
-	sort.Slice(ls, func(i, j int) bool { return ls[i].From < ls[j].From })
+func fanIn(f topology.FanIn) []string {
+	ls := f.Links
 	mid := len(ls) / 2
 	var out []string
 	for i, l := range ls {
@@ -137,7 +105,7 @@ func fanIn(ls []kit.Link, target string) []string {
 		}
 		line := "  " + padRight(l.From, 12) + " " + label + " " + joint
 		if i == mid || len(ls) == 1 {
-			line += styOK.Render(target)
+			line += styOK.Render(f.Target)
 		}
 		out = append(out, line)
 	}

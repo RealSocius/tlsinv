@@ -1,4 +1,4 @@
-package kit
+package server
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 // the capture host. Raw data thus stays on company hosts.
 func relay(capture, processing *Server, progress io.Writer) error {
 	fmt.Fprintln(progress, "sealing completed pcaps on", capture.Name)
-	if out, err := capture.conn().run("cd " + shellQuote(capture.Runs) + ` && for d in ` + run.DirPattern + `; do [ -d "$d/` + run.Raw + `" ] || continue; ` +
+	if out, err := capture.Run("cd " + ShellQuote(capture.Runs) + ` && for d in ` + run.DirPattern + `; do [ -d "$d/` + run.Raw + `" ] || continue; ` +
 		capture.sudo(remoteBinary+` run seal-completed "$PWD/$d"`) + ` >/dev/null || exit 1; done; true`); err != nil {
 		return fmt.Errorf("sealing on %s: %w %s", capture.Name, err, out)
 	}
@@ -40,11 +40,11 @@ func relay(capture, processing *Server, progress io.Writer) error {
 				return err
 			}
 		}
-		marker := "sudo -n rm -f " + shellQuote(path.Join(dst, run.RecordingMarker))
+		marker := "sudo -n rm -f " + ShellQuote(path.Join(dst, run.RecordingMarker))
 		if rf.recording {
-			marker = "sudo -n touch " + shellQuote(path.Join(dst, run.RecordingMarker))
+			marker = "sudo -n touch " + ShellQuote(path.Join(dst, run.RecordingMarker))
 		}
-		if _, err := processing.conn().run(marker); err != nil {
+		if _, err := processing.Run(marker); err != nil {
 			return err
 		}
 		for _, f := range rf.files {
@@ -56,7 +56,7 @@ func relay(capture, processing *Server, progress io.Writer) error {
 			}
 			copied++
 		}
-		if out, err := processing.conn().run("cd " + shellQuote(dst) + " && sudo -n sha256sum -c --quiet " + run.Checksums); err != nil {
+		if out, err := processing.Run("cd " + ShellQuote(dst) + " && sudo -n sha256sum -c --quiet " + run.Checksums); err != nil {
 			return fmt.Errorf("copies of %s on %s do not match their checksums: %w %s", runID, processing.Name, err, out)
 		}
 	}
@@ -72,7 +72,7 @@ type runFiles struct {
 // sealedFiles lists, per run on the capture host, the files its SHA256SUMS
 // covers and whether it is still recording.
 func sealedFiles(s *Server) (map[string]*runFiles, error) {
-	out, err := s.conn().run("cd " + shellQuote(s.Runs) + ` && for d in ` + run.DirPattern + `; do [ -f "$d/` + run.Checksums + `" ] || continue
+	out, err := s.Run("cd " + ShellQuote(s.Runs) + ` && for d in ` + run.DirPattern + `; do [ -f "$d/` + run.Checksums + `" ] || continue
 		if [ -f "$d/` + run.RecordingMarker + `" ]; then echo "RUN $d recording"; else echo "RUN $d done"; fi
 		awk '{print "FILE " $2}' "$d/` + run.Checksums + `"; done; true`)
 	if err != nil {
@@ -98,7 +98,7 @@ func sealedFiles(s *Server) (map[string]*runFiles, error) {
 
 // presentOn lists the files already on the processing server, as run/path.
 func presentOn(processing *Server) (map[string]bool, error) {
-	out, err := processing.conn().run("sudo -n mkdir -p " + shellQuote(processing.Runs) + " && cd " + shellQuote(processing.Runs) +
+	out, err := processing.Run("sudo -n mkdir -p " + ShellQuote(processing.Runs) + " && cd " + ShellQuote(processing.Runs) +
 		" && find . -mindepth 2 -type f | sed 's|^\\./||'")
 	if err != nil {
 		return nil, err
@@ -115,10 +115,10 @@ func presentOn(processing *Server) (map[string]bool, error) {
 // copyBetween streams a file from one server to another through this
 // machine, written to a temporary name and renamed once complete.
 func copyBetween(from *Server, src string, to *Server, dst string) error {
-	read := sshCommand(from.Connection.Target, "sudo -n cat "+shellQuote(src))
+	read := sshCommand(from.Connection.Target, "sudo -n cat "+ShellQuote(src))
 	write := sshCommand(to.Connection.Target,
-		"sudo -n mkdir -p "+shellQuote(path.Dir(dst))+" && sudo -n tee "+shellQuote(dst+".tmp")+" >/dev/null && sudo -n chmod 444 "+shellQuote(dst+".tmp")+
-			" && sudo -n mv -f "+shellQuote(dst+".tmp")+" "+shellQuote(dst))
+		"sudo -n mkdir -p "+ShellQuote(path.Dir(dst))+" && sudo -n tee "+ShellQuote(dst+".tmp")+" >/dev/null && sudo -n chmod 444 "+ShellQuote(dst+".tmp")+
+			" && sudo -n mv -f "+ShellQuote(dst+".tmp")+" "+ShellQuote(dst))
 	pr, pw := io.Pipe()
 	read.Stdout, write.Stdin = pw, pr
 	var readErr, writeErr bytes.Buffer

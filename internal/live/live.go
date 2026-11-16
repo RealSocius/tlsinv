@@ -1,4 +1,5 @@
-package kit
+// Package live follows the live logs of the runs a server is recording.
+package live
 
 import (
 	"bytes"
@@ -11,33 +12,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RealSocius/tlsinv/internal/server"
+	"github.com/RealSocius/tlsinv/internal/store"
+	"github.com/RealSocius/tlsinv/internal/topology"
 	"github.com/RealSocius/tlsinv/run"
 )
 
-// LiveEvent is one handshake from a sensor's live Zeek, seconds after it
-// happened. It is for watching, not for evaluation: only the pcaps are sealed.
-type LiveEvent struct {
-	Time     time.Time   `json:"time"`
-	Server   string      `json:"server"`
-	From     string      `json:"from"`
-	FromPort int         `json:"from_port"`
-	FromName string      `json:"from_name"`
-	To       string      `json:"to"`
-	ToName   string      `json:"to_name"`
-	Port     int         `json:"port"`
-	SNI      string      `json:"sni"`
-	JA4      string      `json:"ja4"`
-	Client   Fingerprint `json:"client"`
-}
-
-// LiveReader remembers how far it has read each live log.
-type LiveReader struct {
-	server  *Server
+// Reader remembers how far it has read each live log.
+type Reader struct {
+	server  *server.Server
 	offsets map[string]int64
 }
 
-func NewLiveReader(s *Server) *LiveReader {
-	return &LiveReader{server: s, offsets: map[string]int64{}}
+func NewReader(s *server.Server) *Reader {
+	return &Reader{server: s, offsets: map[string]int64{}}
 }
 
 // liveLog is one live ssl.log of a recording run, relative to Server.Runs.
@@ -48,16 +36,16 @@ type liveLog struct {
 
 // Poll returns the handshakes written since the last call, from every run of
 // the server that is still recording.
-func (lr *LiveReader) Poll() ([]LiveEvent, error) {
+func (lr *Reader) Poll() ([]topology.LiveEvent, error) {
 	logs, err := lr.list()
 	if err != nil {
 		return nil, err
 	}
-	known, err := knownHosts(lr.server)
+	known, err := store.KnownHosts(lr.server)
 	if err != nil {
 		return nil, err
 	}
-	var events []LiveEvent
+	var events []topology.LiveEvent
 	for _, l := range logs {
 		if l.size < lr.offsets[l.path] {
 			lr.offsets[l.path] = 0
@@ -76,7 +64,7 @@ func (lr *LiveReader) Poll() ([]LiveEvent, error) {
 		lr.offsets[l.path] += consumed
 		for _, e := range parsed {
 			e.Server = lr.server.Name
-			e.FromName, e.ToName = nameOf(lr.server, known, e.From), nameOf(lr.server, known, e.To)
+			e.FromName, e.ToName = store.NameOf(lr.server, known, e.From), store.NameOf(lr.server, known, e.To)
 			events = append(events, e)
 		}
 	}
@@ -85,10 +73,10 @@ func (lr *LiveReader) Poll() ([]LiveEvent, error) {
 
 // list finds the live logs of recording runs: <run>/live/ssl.log for a site
 // run, <run>/live/<sensor>/ssl.log for a shared one.
-func (lr *LiveReader) list() ([]liveLog, error) {
+func (lr *Reader) list() ([]liveLog, error) {
 	s := lr.server
 	if s.Connection.Type == "ssh" {
-		out, err := s.conn().run("cd " + shellQuote(s.Runs) + ` && for d in ` + run.DirPattern + `; do [ -f "$d/` + run.RecordingMarker + `" ] || continue
+		out, err := s.Run("cd " + server.ShellQuote(s.Runs) + ` && for d in ` + run.DirPattern + `; do [ -f "$d/` + run.RecordingMarker + `" ] || continue
 			for f in "$d"/` + run.LiveDir("") + `/ssl.log "$d"/` + run.LiveDir("*") + `/ssl.log; do [ -f "$f" ] && echo "$f $(stat -c %s "$f")"; done; done; true`)
 		if err != nil {
 			return nil, err
@@ -132,10 +120,10 @@ func (lr *LiveReader) list() ([]liveLog, error) {
 }
 
 // read returns the bytes of a live log from offset up to size.
-func (lr *LiveReader) read(path string, offset, size int64) ([]byte, error) {
+func (lr *Reader) read(path string, offset, size int64) ([]byte, error) {
 	s := lr.server
 	if s.Connection.Type == "ssh" {
-		out, err := s.conn().run(fmt.Sprintf("tail -c +%d %s | head -c %d", offset+1, shellQuote(filepath.Join(s.Runs, path)), size-offset))
+		out, err := s.Run(fmt.Sprintf("tail -c +%d %s | head -c %d", offset+1, server.ShellQuote(filepath.Join(s.Runs, path)), size-offset))
 		return []byte(out), err
 	}
 	f, err := os.Open(filepath.Join(s.Runs, path))
@@ -153,12 +141,12 @@ func (lr *LiveReader) read(path string, offset, size int64) ([]byte, error) {
 
 // parseLive reads Zeek's JSON lines and reports how many bytes it consumed:
 // a trailing line without newline is still being written and stays unread.
-func parseLive(data []byte) ([]LiveEvent, int64, error) {
+func parseLive(data []byte) ([]topology.LiveEvent, int64, error) {
 	end := bytes.LastIndexByte(data, '\n')
 	if end < 0 {
 		return nil, 0, nil
 	}
-	var events []LiveEvent
+	var events []topology.LiveEvent
 	for _, line := range bytes.Split(data[:end], []byte("\n")) {
 		if len(line) == 0 {
 			continue
@@ -179,9 +167,9 @@ func parseLive(data []byte) ([]LiveEvent, int64, error) {
 			continue
 		}
 		sec := int64(rec.TS)
-		events = append(events, LiveEvent{
+		events = append(events, topology.LiveEvent{
 			Time: time.Unix(sec, int64((rec.TS-float64(sec))*1e9)).UTC(), From: rec.From, FromPort: rec.FromPort, To: rec.To,
-			Port: rec.Port, SNI: rec.SNI, JA4: rec.JA4, Client: ParseJA4(rec.JA4),
+			Port: rec.Port, SNI: rec.SNI, JA4: rec.JA4, Client: topology.ParseJA4(rec.JA4),
 		})
 	}
 	return events, int64(end + 1), nil
