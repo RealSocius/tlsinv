@@ -83,7 +83,6 @@ func (m model) refreshDue() (model, tea.Cmd) {
 	return m, nil
 }
 
-// liveEdgesOf are the live edges of one server.
 func (m model) liveEdgesOf(server string) []topology.LiveEdge {
 	var edges []topology.LiveEdge
 	for _, e := range m.live.edges.Edges(m.cfg.Classes(), time.Now()) {
@@ -108,10 +107,6 @@ func (m model) loadInventory() tea.Cmd {
 
 func liveTick(gen int) tea.Cmd {
 	return tea.Tick(time.Minute, func(time.Time) tea.Msg { return liveTickMsg{gen} })
-}
-
-func (v *inventoryView) load(msg inventoryMsg) {
-	v.edges, v.errs, v.loadedAt = msg.edges, msg.errs, time.Now()
 }
 
 // hosts are the hosts of every server from its processed runs and, with

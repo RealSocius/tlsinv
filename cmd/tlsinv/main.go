@@ -1,3 +1,4 @@
+// Command tlsinv is passive asset discovery from TLS metadata.
 package main
 
 import (
@@ -99,7 +100,7 @@ func dispatch(args []string) error {
 		return inventory()
 	case "graph":
 		fs := flag.NewFlagSet("graph", flag.ContinueOnError)
-		format := fs.String("format", "mermaid", "mermaid or dot")
+		format := fs.String("format", topology.FormatMermaid, "mermaid or dot")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -210,7 +211,7 @@ func captureStart(args []string) error {
 	opts.Into, opts.As, opts.Native = *into, *as, *native
 	var r run.Run
 	var err error
-	if len(specs) == 1 && !*oracle && !strings.HasPrefix(specs[0], "docker:") {
+	if len(specs) == 1 && !*oracle && !strings.HasPrefix(specs[0], capture.NetworkPrefix) {
 		r, err = capture.Start(specs[0], opts)
 	} else {
 		r, err = capture.StartAll(specs, opts, *oracle)
@@ -416,13 +417,13 @@ func resolveRun(args []string) error {
 	fs := flag.NewFlagSet("resolve", flag.ContinueOnError)
 	splitFile := fs.String("split", "", "which hosts and times form the fit, calibration and test part")
 	stacks := fs.String("stacks", "", "program,stack mapping for --level stack")
-	level := fs.String("level", "stack", "label level: stack or program")
+	level := fs.String("level", resolve.LevelStack, "label level: stack or program")
 	window := fs.Duration("window", 10*time.Minute, "repeated observations within this window count once")
 	resamples := fs.Int("resamples", 2000, "bootstrap resamples")
-	unit := fs.String("unit", "observation", "bootstrap unit: observation or host")
+	unit := fs.String("unit", resolve.UnitObservation, "bootstrap unit: observation or host")
 	seed := fs.Uint64("seed", 1, "bootstrap seed")
 	alpha := fs.Float64("alpha", 0, "fix the smoothing in advance instead of choosing it on the fit part")
-	holdout := fs.String("holdout", "", "comma-separated classes kept out of fitting and calibration (E4)")
+	holdout := fs.String("holdout", "", "comma-separated classes kept out of fitting and calibration")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -449,7 +450,7 @@ func resolveApply(modelDir, runArg string, args []string) error {
 	fs := flag.NewFlagSet("resolve apply", flag.ContinueOnError)
 	stacks := fs.String("stacks", "", "program,stack mapping of the run's processes: measure on its labels instead of only predicting")
 	resamples := fs.Int("resamples", 2000, "bootstrap resamples")
-	unit := fs.String("unit", "observation", "bootstrap unit: observation or host")
+	unit := fs.String("unit", resolve.UnitObservation, "bootstrap unit: observation or host")
 	seed := fs.Uint64("seed", 1, "bootstrap seed")
 	if err := fs.Parse(args); err != nil {
 		return err

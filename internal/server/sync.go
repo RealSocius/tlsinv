@@ -35,26 +35,22 @@ func Sync(cfg *Config, s *Server, progress io.Writer) error {
 			return err
 		}
 	}
-	return processAndCache(where, s.DataDir(), progress)
-}
-
-// processAndCache processes on s and caches its runs' tables in dir.
-func processAndCache(s *Server, dir string, progress io.Writer) error {
-	fmt.Fprintln(progress, "processing on", s.Name)
-	if err := processRemote(s); err != nil {
+	fmt.Fprintln(progress, "processing on", where.Name)
+	if err := processRemote(where); err != nil {
 		return err
 	}
+	dir := s.DataDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	if err := removeRecordingMarkers(dir); err != nil {
 		return err
 	}
-	files, err := copyCached(s, dir)
+	files, err := copyCached(where, dir)
 	if err != nil {
 		return err
 	}
-	if err := writePcapCounts(s, dir); err != nil {
+	if err := writePcapCounts(where, dir); err != nil {
 		return err
 	}
 	fmt.Fprintf(progress, "synced %d files into %s\n", files, dir)

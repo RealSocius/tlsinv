@@ -14,7 +14,6 @@ type pane struct {
 	sel   int
 }
 
-// panelWidths splits the width 22/40/38 for three panes.
 func panelWidths(width int) [3]int {
 	a := max(18, width*22/100)
 	b := max(24, width*40/100)

@@ -14,11 +14,13 @@ import (
 	"github.com/RealSocius/tlsinv/run"
 )
 
+// Images tlsinv builds.
 const (
 	SensorImage = "tlsinv-sensor"
 	VerifyImage = "tlsinv-verify"
 	BoostImage  = "tlsinv-boost"
-	Sensor      = "tlsinv-sensor"
+	// Sensor is the capture container, named like its image.
+	Sensor = "tlsinv-sensor"
 )
 
 // Build builds an image from a Dockerfile embedded in the binary, so a host

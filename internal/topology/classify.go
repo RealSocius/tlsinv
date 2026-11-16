@@ -17,34 +17,38 @@ type Rule struct {
 	Class string `yaml:"class"`
 }
 
-// Classes in the order they matter, most important first. "new" is not a
-// rule: an edge is new when it first appeared within NewWindow of now, and
-// the server has data from before that, so a first run is not all new.
+// DefaultPriority lists the classes most important first.
 var DefaultPriority = []string{ClassNew, "dependency", "unknown-external", "registry", "code-hosting", "os-updates"}
 
 const (
-	ClassNew  = "new"
-	NewWindow = 24 * time.Hour
+	// ClassNew is not a rule: an edge is new when it first appeared within
+	// NewWindow and the server has older data, so a first run is not all new.
+	ClassNew          = "new"
+	NewWindow         = 24 * time.Hour
+	ClassUnclassified = "unclassified"
+	ScopeInternal     = "internal"
+	ScopeExternal     = "external"
 )
 
+// DefaultRules apply when the config names no rules.
 var DefaultRules = []Rule{
-	{Scope: "internal", Class: "dependency"},
+	{Scope: ScopeInternal, Class: "dependency"},
 	{SNI: "*.ubuntu.com", Class: "os-updates"},
 	{SNI: "registry-1.docker.io", Class: "registry"},
 	{SNI: "*.docker.io", Class: "registry"},
 	{SNI: "*.docker.com", Class: "registry"},
 	{SNI: "pypi.org", Class: "registry"},
 	{SNI: "github.com", Class: "code-hosting"},
-	{Scope: "external", Class: "unknown-external"},
+	{Scope: ScopeExternal, Class: "unknown-external"},
 }
 
+// Classes is the configured classification.
 type Classes struct {
 	Rules    []Rule
 	Priority []string
 }
 
-// Classify names the class of a connection to the destination dst with
-// server name sni. internal says whether dst belongs to our own network.
+// Classify returns the class of the first rule matching a connection.
 func (c Classes) Classify(internal bool, sni string) string {
 	scope := Scope(internal)
 	for _, r := range c.Rules {
@@ -58,14 +62,15 @@ func (c Classes) Classify(internal bool, sni string) string {
 		}
 		return r.Class
 	}
-	return "unclassified"
+	return ClassUnclassified
 }
 
+// Scope is the rule scope of a destination.
 func Scope(internal bool) string {
 	if internal {
-		return "internal"
+		return ScopeInternal
 	}
-	return "external"
+	return ScopeExternal
 }
 
 // Internal decides whether an address is ours: a host the server knows by
@@ -78,7 +83,7 @@ func Internal(addr string, known map[string]string) bool {
 	return err == nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())
 }
 
-// Rank orders a class by priority; unknown classes come last.
+// RankOf orders a class by priority; unknown classes come last.
 func (c Classes) RankOf(class string) int {
 	for i, p := range c.Priority {
 		if p == class {

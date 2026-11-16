@@ -75,7 +75,7 @@ func (lr *Reader) Poll() ([]topology.LiveEvent, error) {
 // run, <run>/live/<sensor>/ssl.log for a shared one.
 func (lr *Reader) list() ([]liveLog, error) {
 	s := lr.server
-	if s.Connection.Type == "ssh" {
+	if s.Connection.Type == server.ConnectionSSH {
 		out, err := s.Run("cd " + server.ShellQuote(s.Runs) + ` && for d in ` + run.DirPattern + `; do [ -f "$d/` + run.RecordingMarker + `" ] || continue
 			for f in "$d"/` + run.LiveDir("") + `/ssl.log "$d"/` + run.LiveDir("*") + `/ssl.log; do [ -f "$f" ] && echo "$f $(stat -c %s "$f")"; done; done; true`)
 		if err != nil {
@@ -122,7 +122,7 @@ func (lr *Reader) list() ([]liveLog, error) {
 // read returns the bytes of a live log from offset up to size.
 func (lr *Reader) read(path string, offset, size int64) ([]byte, error) {
 	s := lr.server
-	if s.Connection.Type == "ssh" {
+	if s.Connection.Type == server.ConnectionSSH {
 		out, err := s.Run(fmt.Sprintf("tail -c +%d %s | head -c %d", offset+1, server.ShellQuote(filepath.Join(s.Runs, path)), size-offset))
 		return []byte(out), err
 	}

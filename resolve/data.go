@@ -56,6 +56,12 @@ type regime struct {
 	feats []int
 }
 
+// Label levels: the process name itself, or its TLS stack from the stacks file.
+const (
+	LevelProgram = "program"
+	LevelStack   = "stack"
+)
+
 // load reads the labelled handshakes of a run and maps each program to its
 // label at the given level: "program" keeps the process name, "stack" maps
 // it through the stacks file. A stack can depend on the distribution
@@ -75,8 +81,8 @@ func load(runDir, stacksFile, level string) ([]observation, error) {
 	}
 	var stacks map[string]string
 	switch level {
-	case "program":
-	case "stack":
+	case LevelProgram:
+	case LevelStack:
 		var err error
 		if stacks, err = readStacks(stacksFile); err != nil {
 			return nil, err
@@ -182,6 +188,7 @@ type splitPart struct {
 	Until string   `yaml:"until"`
 }
 
+// ReadSplit reads a Split from a YAML file.
 func ReadSplit(path string) (Split, error) {
 	var s Split
 	data, err := os.ReadFile(path)

@@ -2,6 +2,7 @@ package topology
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -170,13 +171,13 @@ func Sources(edges []LiveEdge) []Source {
 		for _, e := range es {
 			calls = append(calls, e.callKey())
 		}
-		sort.Strings(calls)
+		slices.Sort(calls)
 		signature := strings.Join(calls, "\x01")
 		bySignature[signature] = append(bySignature[signature], host)
 	}
 	var sources []Source
 	for _, members := range bySignature {
-		sort.Strings(members)
+		slices.Sort(members)
 		s := Source{Name: fleetName(members), Members: members}
 		merged := map[string]int{}
 		for _, host := range members {

@@ -22,9 +22,9 @@ const (
 func (s *Server) Run(script string) (string, error) {
 	var cmd *exec.Cmd
 	switch s.Connection.Type {
-	case "ssh":
+	case ConnectionSSH:
 		cmd = sshCommand(s.Connection.Target, script, "-o", "ConnectTimeout=15")
-	case "local":
+	case ConnectionLocal:
 		cmd = exec.Command("sh", "-c", script)
 	default:
 		return "", fmt.Errorf("connection type %q: use local or ssh", s.Connection.Type)
@@ -54,7 +54,6 @@ func (s *Server) push(local, path string) error {
 	return nil
 }
 
-// stream runs a script on the server and hands its stdout to read.
 func (s *Server) stream(script string, read func(io.Reader) error) error {
 	cmd := sshCommand(s.Connection.Target, script)
 	out, err := cmd.StdoutPipe()
@@ -74,7 +73,7 @@ func (s *Server) stream(script string, read func(io.Reader) error) error {
 }
 
 func (s *Server) requireSSH(action string) error {
-	if s.Connection.Type != "ssh" {
+	if s.Connection.Type != ConnectionSSH {
 		return fmt.Errorf("%s is a local server; %s is for ssh servers (local runs are recorded with tlsinv capture or the lab)", s.Name, action)
 	}
 	return nil
@@ -94,4 +93,5 @@ func sshCommand(target, script string, options ...string) *exec.Cmd {
 	return exec.Command("ssh", append(append([]string{"-o", "BatchMode=yes"}, options...), target, script)...)
 }
 
+// ShellQuote quotes s for a POSIX shell.
 func ShellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

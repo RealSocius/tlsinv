@@ -13,13 +13,20 @@ import (
 	"github.com/RealSocius/tlsinv/internal/topology"
 )
 
+// Connection types: local runs are a directory on this machine; for ssh,
+// Target is a host from ~/.ssh/config, jump hosts included.
+const (
+	ConnectionLocal = "local"
+	ConnectionSSH   = "ssh"
+)
+
+// Connection is how tlsinv reaches a server.
 type Connection struct {
-	// local: runs are a directory on this machine. ssh: Target is a host from
-	// ~/.ssh/config, jump hosts included.
 	Type   string `yaml:"type"`
 	Target string `yaml:"target,omitempty"`
 }
 
+// Server is one configured server.
 type Server struct {
 	Name       string     `yaml:"name"`
 	Connection Connection `yaml:"connection"`
@@ -54,11 +61,13 @@ type Capture struct {
 	Oracle bool `yaml:"oracle,omitempty"`
 }
 
+// PcapSample is a recording window: For out of every Every.
 type PcapSample struct {
 	Every string `yaml:"every"`
 	For   string `yaml:"for"`
 }
 
+// Config is the tlsinv configuration file.
 type Config struct {
 	Servers []Server `yaml:"servers"`
 	// Rules and Rank are the opinion: which connections belong to
@@ -68,6 +77,7 @@ type Config struct {
 	path  string
 }
 
+// ConfigPath is $XDG_CONFIG_HOME/tlsinv/config.yaml or its ~/.config default.
 func ConfigPath() (string, error) {
 	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
 		return filepath.Join(dir, "tlsinv", "config.yaml"), nil
@@ -79,8 +89,8 @@ func ConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "tlsinv", "config.yaml"), nil
 }
 
-// LoadConfig returns an empty configuration when none exists yet, so a first
-// start opens the server list instead of failing.
+// LoadConfig reads the configuration; when none exists yet it returns an
+// empty one, so a first start opens the server list instead of failing.
 func LoadConfig() (*Config, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -129,6 +139,7 @@ func (c *Config) Classes() topology.Classes {
 	return classes
 }
 
+// Server returns the server called name.
 func (c *Config) Server(name string) (*Server, error) {
 	for i := range c.Servers {
 		if c.Servers[i].Name == name {
@@ -138,6 +149,7 @@ func (c *Config) Server(name string) (*Server, error) {
 	return nil, fmt.Errorf("no server %q in %s", name, c.path)
 }
 
+// AddServer validates s and appends it.
 func (c *Config) AddServer(s Server) error {
 	if s.Name == "" {
 		return errors.New("a server needs a name")
@@ -146,8 +158,8 @@ func (c *Config) AddServer(s Server) error {
 		return fmt.Errorf("server %q exists already", s.Name)
 	}
 	switch s.Connection.Type {
-	case "local":
-	case "ssh":
+	case ConnectionLocal:
+	case ConnectionSSH:
 		if s.Connection.Target == "" {
 			return errors.New("an ssh server needs a target")
 		}
@@ -169,6 +181,7 @@ func (s *Server) HostName(ip string) string {
 	return ip
 }
 
+// NameHost names an address; an empty name removes it.
 func (s *Server) NameHost(ip, name string) {
 	if s.Hosts == nil {
 		s.Hosts = map[string]string{}
@@ -184,7 +197,7 @@ func (s *Server) NameHost(ip, name string) {
 // themselves for a local server, a cache of their meta.json and derived/ for
 // an ssh server. Raw data never leaves an ssh server.
 func (s *Server) DataDir() string {
-	if s.Connection.Type == "local" {
+	if s.Connection.Type == ConnectionLocal {
 		return s.Runs
 	}
 	return filepath.Join(cacheRoot(), s.Name)

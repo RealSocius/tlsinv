@@ -43,10 +43,6 @@ func (m model) loadRuns() tea.Cmd {
 	}
 }
 
-func (v *serversView) clampRun() {
-	v.runSel = max(0, min(v.runSel, len(v.runs)-1))
-}
-
 var stepKeys = map[string]pipeline.Step{"p": pipeline.StepProcess, "l": pipeline.StepLabel, "v": pipeline.StepVerify, "i": pipeline.StepIntegrity}
 
 func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
@@ -143,7 +139,7 @@ func (m model) runSteps(steps []pipeline.Step) (tea.Model, tea.Cmd) {
 
 func (v serversView) view(m model, width, height int) string {
 	if len(m.cfg.Servers) == 0 {
-		return styDim.Render("No servers configured. Press n to add one.\n\nA local server reads a runs directory on this machine, for example\nthe lab's master-thesis/data/runs. Remote servers over ssh come next.")
+		return styDim.Render("No servers configured. Press n to add one.\n\nA local server reads a runs directory on this machine; an ssh server\nreads one on a remote host.")
 	}
 	leftWidth := min(34, width/3)
 	var left strings.Builder
@@ -228,7 +224,7 @@ func (m model) serverAction(key string) (tea.Model, tea.Cmd) {
 	if s == nil {
 		return m, nil
 	}
-	if s.Connection.Type != "ssh" {
+	if s.Connection.Type != server.ConnectionSSH {
 		m.status, m.statusErr = s.Name+" is local: test, deploy, start, stop and sync are for ssh servers", true
 		return m, nil
 	}

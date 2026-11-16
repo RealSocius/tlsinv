@@ -16,7 +16,7 @@ import (
 // savedModel is everything needed to rebuild the fitted models and
 // calibrators exactly: the fit and calibration observations of the lab and
 // how they were cut. Applying a model refits from them, so a run elsewhere
-// gets the lab's model without a single label of its own (D02).
+// gets the lab's model without a single label of its own.
 type savedModel struct {
 	Run       string        `json:"run"`
 	Code      run.Code      `json:"tlsinv"`
@@ -87,7 +87,7 @@ func applyModel(reg regime, name string, saved savedModel, obs []observation) ([
 
 // Test measures the saved model on the labelled handshakes of another run,
 // refitted from the saved lab data alone: nothing of the tested run is used
-// for fitting, calibrating or choosing alpha (D02, D79). Labels are mapped
+// for fitting, calibrating or choosing alpha. Labels are mapped
 // to the model's level through opts.StacksCSV.
 func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string, error) {
 	if err := validateUnit(opts.Unit); err != nil {
@@ -109,7 +109,7 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 	}
 	opts.Alpha = saved.Alpha
 	name := "test-" + saved.Run + "-" + filepath.Base(modelDir)
-	if opts.Unit != "observation" {
+	if opts.Unit != UnitObservation {
 		name += "-by-" + opts.Unit
 	}
 	out, err := makeResultDir(r, name)

@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,8 @@ import (
 //go:embed *.sql
 var queries embed.FS
 
+// VerifyDockerfile builds the image of the reference implementations.
+//
 //go:embed verify/Dockerfile
 var VerifyDockerfile []byte
 
@@ -57,7 +60,7 @@ func Label(r run.Run, out io.Writer) error {
 	}
 	if len(oracles) == 0 {
 		if r.Recording() {
-			return errors.New("the run is still recording: the oracle's records are collected when it stops (lab.sh stop); label after that")
+			return errors.New("the run is still recording: the oracle's records are collected when it stops (tlsinv capture stop); label after that")
 		}
 		return errors.New("this run has no oracle records (" + run.OracleFile("*") + "), so there is nothing to label from")
 	}
@@ -177,7 +180,7 @@ func verifyFailures(r run.Run, out io.Writer) ([]string, error) {
 
 // Check fails if a checksum does not match, an expected host produced no JA4
 // on a day of the run, or the capture has a gap of more than an hour. A
-// running sensor can still yield nothing usable (D54), so this counts JA4 per
+// running sensor can still yield nothing usable, so this counts JA4 per
 // host. Expected hosts default to the machines listed in meta.json.
 func Check(r run.Run, expected []string, out io.Writer) error {
 	if err := r.RequireDerived(); err != nil {
@@ -337,7 +340,7 @@ func containerMachines(r run.Run) ([]machine, error) {
 	if len(maps) == 0 {
 		return nil, errors.New(run.MetaFile + " lists no machines and the run has no container maps: there are no host addresses to label by")
 	}
-	sort.Strings(maps)
+	slices.Sort(maps)
 	times, owners, ips, err := readContainerMaps(maps)
 	if err != nil {
 		return nil, err
@@ -360,7 +363,7 @@ func readContainerMaps(maps []string) (times []float64, owners []map[string]stri
 	owners = make([]map[string]string, len(maps))
 	ips = map[string]bool{}
 	for i, path := range maps {
-		t, err := time.Parse("20060102T150405Z", run.ContainerMapStamp(path))
+		t, err := time.Parse(run.StampLayout, run.ContainerMapStamp(path))
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 		}

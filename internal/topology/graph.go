@@ -3,7 +3,6 @@ package topology
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -39,7 +38,7 @@ func links(edges []Edge) []Link {
 	}
 	out := make([]Link, 0, len(order))
 	for _, k := range order {
-		sort.Strings(byKey[k].Labels)
+		slices.Sort(byKey[k].Labels)
 		out = append(out, *byKey[k])
 	}
 	return out
@@ -77,6 +76,7 @@ type Destination struct {
 	Handshakes int
 }
 
+// NewMap folds edges into links and groups them by target.
 func NewMap(edges []Edge) Map {
 	m := Map{Links: links(edges), External: map[string][]Destination{}}
 	seen := map[string]bool{}
@@ -105,19 +105,25 @@ func NewMap(edges []Edge) Map {
 		d.Handshakes += l.Handshakes
 	}
 	for target, ls := range fanIn {
-		sort.Slice(ls, func(i, j int) bool { return ls[i].From < ls[j].From })
+		slices.SortFunc(ls, func(a, b Link) int { return strings.Compare(a.From, b.From) })
 		m.Internal = append(m.Internal, FanIn{Target: target, Links: ls})
 	}
-	sort.Slice(m.Internal, func(i, j int) bool { return m.Internal[i].Target < m.Internal[j].Target })
+	slices.SortFunc(m.Internal, func(a, b FanIn) int { return strings.Compare(a.Target, b.Target) })
 	for class, byName := range destinations {
 		for _, d := range byName {
-			sort.Strings(d.From)
+			slices.Sort(d.From)
 			m.External[class] = append(m.External[class], *d)
 		}
-		sort.Slice(m.External[class], func(i, j int) bool { return m.External[class][i].Name < m.External[class][j].Name })
+		slices.SortFunc(m.External[class], func(a, b Destination) int { return strings.Compare(a.Name, b.Name) })
 	}
 	return m
 }
+
+// Graph formats.
+const (
+	FormatMermaid = "mermaid"
+	FormatDot     = "dot"
+)
 
 // Graph renders who calls whom as Mermaid or Graphviz DOT. Internal hosts
 // are plain nodes; external destinations are grouped by class.
@@ -145,7 +151,7 @@ func Graph(classes Classes, m Map, format string) (string, error) {
 	}
 	var b strings.Builder
 	switch format {
-	case "mermaid":
+	case FormatMermaid:
 		b.WriteString("flowchart LR\n")
 		for _, n := range internal {
 			fmt.Fprintf(&b, "  %s[%q]\n", id[n], n)
@@ -163,7 +169,7 @@ func Graph(classes Classes, m Map, format string) (string, error) {
 		for _, l := range m.Links {
 			fmt.Fprintf(&b, "  %s -->|%q| %s\n", id[l.From], label(l), id[l.To])
 		}
-	case "dot":
+	case FormatDot:
 		b.WriteString("digraph tlsinv {\n  rankdir=LR;\n  node [shape=box];\n")
 		for _, n := range internal {
 			fmt.Fprintf(&b, "  %s [label=%q];\n", id[n], n)

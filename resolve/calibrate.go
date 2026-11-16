@@ -17,8 +17,8 @@ type uncalibrated struct{}
 
 func (uncalibrated) Map(z float64) float64 { return sigmoid(z) }
 
-// plattScaling is q = σ(a·z + b) on the log-odds z. The targets are plattScaling's (1999)
-// smoothed labels (N₊+1)/(N₊+2) and 1/(N₋+2), which keep a and b finite when
+// plattScaling is q = σ(a·z + b) on the log-odds z. The targets are Platt's
+// (1999) smoothed labels (N₊+1)/(N₊+2) and 1/(N₋+2), which keep a and b finite when
 // the calibration part is separable, as it is wherever every prediction of
 // one confidence is right.
 type plattScaling struct{ A, B float64 }

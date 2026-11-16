@@ -29,14 +29,33 @@ type Options struct {
 	// Alpha fixes the smoothing in advance; 0 chooses it on the fit part.
 	Alpha float64
 	// Holdout classes are kept out of fitting and calibration and stay in the
-	// test part, where every prediction of them is wrong by construction
-	// (E4: how confident is the model about what it does not know).
+	// test part, where every prediction of them is wrong by construction: it
+	// shows how confident the model is about what it does not know.
 	Holdout []string
 }
 
-var models = []string{"nb", "nb-w1", "majority", "boost"}
+// Bootstrap units: every test observation on its own, or all of one host.
+const (
+	UnitObservation = "observation"
+	UnitHost        = "host"
+)
 
-var calibrators = []string{"none", "platt", "isotonic"}
+const (
+	modelNB           = "nb"
+	modelNBUnweighted = "nb-w1"
+	modelMajority     = "majority"
+	modelBoost        = "boost"
+)
+
+var models = []string{modelNB, modelNBUnweighted, modelMajority, modelBoost}
+
+const (
+	calNone     = "none"
+	calPlatt    = "platt"
+	calIsotonic = "isotonic"
+)
+
+var calibrators = []string{calNone, calPlatt, calIsotonic}
 
 // eceBins are the bin counts ECE is reported for; 15 is the reference value
 // of Guo et al. (2017), the others show how much the value depends on it.
@@ -88,7 +107,7 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 }
 
 func validateUnit(unit string) error {
-	if unit != "observation" && unit != "host" {
+	if unit != UnitObservation && unit != UnitHost {
 		return fmt.Errorf("bootstrap unit %q: use observation or host", unit)
 	}
 	return nil
@@ -102,7 +121,7 @@ func evaluationName(opts Options) string {
 	if opts.Alpha > 0 {
 		name += "-alpha-" + strconv.FormatFloat(opts.Alpha, 'g', -1, 64)
 	}
-	if opts.Unit != "observation" {
+	if opts.Unit != UnitObservation {
 		name += "-by-" + opts.Unit
 	}
 	return name
@@ -133,7 +152,10 @@ type results struct {
 // add fits a model of one regime on fit, both calibrators on cal, and
 // measures on test.
 func (res *results) add(reg regime, name string, fit, cal, test []observation, opts Options) error {
-	seen := fitJA4s(fit)
+	seen := map[string]bool{}
+	for _, o := range fit {
+		seen[o.F[featJA4]] = true
+	}
 	calPred, testPred, about, err := fitAndPredict(name, fit, cal, test, reg.feats, opts.Alpha)
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", reg.name, name, err)
@@ -156,14 +178,6 @@ func (res *results) add(reg regime, name string, fit, cal, test []observation, o
 	}
 	res.addIntervals(tag, scored, test, opts)
 	return nil
-}
-
-func fitJA4s(fit []observation) map[string]bool {
-	seen := map[string]bool{}
-	for _, o := range fit {
-		seen[o.F[featJA4]] = true
-	}
-	return seen
 }
 
 func (res *results) addCalibration(reg regime, name string, calPred []prediction, cal []observation) {
@@ -191,7 +205,7 @@ func fitCalibrators(calPred []prediction, cal []observation) (plattScaling, isot
 func scoreAll(test []observation, testPred []prediction, platt plattScaling, iso isotonic) map[string][]scoredObservation {
 	scored := map[string][]scoredObservation{}
 	for _, c := range calibrators {
-		m := map[string]calibrator{"none": uncalibrated{}, "platt": platt, "isotonic": iso}[c]
+		m := map[string]calibrator{calNone: uncalibrated{}, calPlatt: platt, calIsotonic: iso}[c]
 		for i, p := range testPred {
 			scored[c] = append(scored[c], score(test[i], p, m))
 		}
@@ -253,8 +267,8 @@ func fitAndPredict(name string, fit, cal, test []observation, feats []int, fixed
 	about = map[string]any{}
 	var m model
 	switch name {
-	case "nb", "nb-w1":
-		weighted := name == "nb"
+	case modelNB, modelNBUnweighted:
+		weighted := name == modelNB
 		alpha, scores, unscored := fixedAlpha, map[float64]float64{}, 0
 		if fixedAlpha == 0 {
 			if alpha, scores, unscored, err = selectAlpha(fit, feats, weighted); err != nil {
@@ -273,9 +287,9 @@ func fitAndPredict(name string, fit, cal, test []observation, feats []int, fixed
 		about["alpha"], about["alpha_scores"], about["alpha_unscored"], about["weights"] = alpha, alphaScores, unscored, weights
 		about["alpha_at_grid_edge"] = fixedAlpha == 0 && (alpha == alphaGrid[0] || alpha == alphaGrid[len(alphaGrid)-1])
 		m = nb
-	case "majority":
+	case modelMajority:
 		m = fitMajority(fit, feats)
-	case "boost":
+	case modelBoost:
 		preds, versions, err := boost(fit, append(append([]observation(nil), cal...), test...), feats)
 		if err != nil {
 			return nil, nil, nil, err
@@ -337,7 +351,7 @@ func bootstrapped(scored map[string][]scoredObservation, units [][]int, opts Opt
 			names = append(names, c+"|"+m)
 		}
 	}
-	pairs := [][2]string{{"none", "platt"}, {"none", "isotonic"}, {"platt", "isotonic"}}
+	pairs := [][2]string{{calNone, calPlatt}, {calNone, calIsotonic}, {calPlatt, calIsotonic}}
 	paired := []string{"ece_width_15", "brier", "brier_multiclass"}
 	for _, m := range paired {
 		for _, p := range pairs {
@@ -368,7 +382,7 @@ func bootstrapped(scored map[string][]scoredObservation, units [][]int, opts Opt
 // units groups test observations for resampling: each on its own, or all of
 // one host together.
 func units(test []observation, unit string) [][]int {
-	if unit == "observation" {
+	if unit == UnitObservation {
 		u := make([][]int, len(test))
 		for i := range test {
 			u[i] = []int{i}

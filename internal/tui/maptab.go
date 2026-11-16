@@ -59,7 +59,7 @@ func (m model) renderMap(width, height int) string {
 		lines = append(lines, "")
 	}
 
-	for _, class := range append(m.cfg.Classes().Priority, "unclassified") {
+	for _, class := range append(m.cfg.Classes().Priority, topology.ClassUnclassified) {
 		dests := tm.External[class]
 		if len(dests) == 0 {
 			continue

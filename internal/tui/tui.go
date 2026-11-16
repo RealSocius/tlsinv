@@ -97,10 +97,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case runsMsg:
 		m.servers.runs, m.servers.runsErr = msg.runs, msg.err
-		m.servers.clampRun()
+		m.servers.runSel = max(0, min(m.servers.runSel, len(m.servers.runs)-1))
 		return m, nil
 	case inventoryMsg:
-		m.inventory.load(msg)
+		m.inventory.edges, m.inventory.errs, m.inventory.loadedAt = msg.edges, msg.errs, time.Now()
 		return m, nil
 	case handshakesMsg:
 		m.inventory.recent, m.inventory.recentFor, m.inventory.recentErr = msg.rows, msg.key, msg.err
@@ -126,7 +126,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.pollLive(), liveTickCmd(msg.gen))
 	case livePollMsg:
 		if msg.gen == m.live.gen {
-			m.live.add(m.cfg.Classes(), msg)
+			m.live.err, m.live.polled = msg.err, time.Now()
+			m.live.edges.Add(m.cfg.Classes(), msg.events, m.live.polled)
 		}
 		return m, nil
 	case tea.KeyPressMsg:

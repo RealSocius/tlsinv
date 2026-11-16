@@ -22,6 +22,7 @@ import (
 //go:embed Dockerfile
 var Dockerfile []byte
 
+// Meta is the meta.json of a run the sensor opened.
 type Meta struct {
 	ID          string   `json:"id"`
 	Profile     string   `json:"profile"`
@@ -39,6 +40,7 @@ type Meta struct {
 	Kernel  string            `json:"kernel"`
 }
 
+// Options configure a sensor.
 type Options struct {
 	// Into records into an open run (see run.Open) instead of starting a new
 	// site run, as As: several sensors can then share one run.
@@ -75,11 +77,12 @@ func NewSample(every, window time.Duration) *Sample {
 	return &Sample{Every: Duration(every), For: Duration(window), Offset: "random per interval"}
 }
 
+// Duration marshals as text such as 5m0s.
 type Duration time.Duration
 
 func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
 
-// DefaultRotate matches the 5-minute delay decided for the field.
+// DefaultRotate bounds how far processed data lags behind the capture.
 const DefaultRotate = 5 * time.Minute
 
 // The container keeps its run in a label, so stop can end a run it opened,
@@ -90,6 +93,7 @@ const (
 	labelNetwork = "tlsinv.network"
 )
 
+// Start starts a sensor on iface.
 func Start(iface string, opts Options) (run.Run, error) {
 	return startSensor(iface, opts, sensorSpec{})
 }
@@ -108,8 +112,10 @@ func startSensor(iface string, opts Options, spec sensorSpec) (run.Run, error) {
 		return r, err
 	}
 	pcapDir, liveDir, recordDir := run.PcapDir(sensor), run.LiveDir(sensor), run.RecordDir(sensor)
-	if err := makeDirs(r, pcapDir, liveDir, recordDir); err != nil {
-		return r, err
+	for _, dir := range []string{pcapDir, liveDir, recordDir} {
+		if err := os.MkdirAll(r.Path(dir), 0o755); err != nil {
+			return r, err
+		}
 	}
 	owns := opts.Into == "" || spec.ownsRun
 	if opts.Native {
@@ -182,15 +188,6 @@ func openSensorRun(meta Meta, opts Options) (r run.Run, sensor string, err error
 	return r, opts.As, nil
 }
 
-func makeDirs(r run.Run, dirs ...string) error {
-	for _, dir := range dirs {
-		if err := os.MkdirAll(r.Path(dir), 0o755); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func sealPolicy(r run.Run, recordDir string, rotate time.Duration) (string, error) {
 	policy := path.Join(recordDir, "sensor.zeek")
 	if err := os.WriteFile(r.Path(policy), []byte(zeekPolicy("/run/"+recordDir, rotate)), 0o644); err != nil {
@@ -201,7 +198,7 @@ func sealPolicy(r run.Run, recordDir string, rotate time.Duration) (string, erro
 
 // recordStreams are the Zeek logs kept as evidence; every other log is
 // rotated away and deleted, so the live directory stays bounded.
-var recordStreams = []string{"ssl", "capture_loss", "http"}
+var recordStreams = []string{run.StreamSSL, run.StreamCaptureLoss, run.StreamHTTP}
 
 // zeekPolicy rotates Zeek's logs with the pcaps into dir as
 // <stream>.<UTC open time>.log. The rename is atomic, so every .log there is
@@ -295,11 +292,11 @@ func newSiteRun(meta Meta) (run.Run, error) {
 	if err != nil {
 		return run.Run{}, err
 	}
-	r, err := run.New("site")
+	r, err := run.New(run.ProfileSite)
 	if err != nil {
 		return r, err
 	}
-	meta.ID, meta.Profile, meta.Started = r.ID(), "site", time.Now().UTC().Format(time.RFC3339)
+	meta.ID, meta.Profile, meta.Started = r.ID(), run.ProfileSite, time.Now().UTC().Format(time.RFC3339)
 	meta.Code, meta.Host, meta.Kernel = code, host, kernel
 	if err := r.WriteMeta(meta); err != nil {
 		return r, err
@@ -410,6 +407,10 @@ func sensors() ([]string, error) {
 	return strings.Fields(out), err
 }
 
+// NotRunning is what Status reports without a sensor.
+const NotRunning = "not running"
+
+// Status is one line per running sensor, oracle and refresh timer.
 func Status() (string, error) {
 	if unitActive(nativeUnit) {
 		return statusNative()
@@ -419,7 +420,7 @@ func Status() (string, error) {
 		return "", err
 	}
 	if len(names) == 0 {
-		return "not running", nil
+		return NotRunning, nil
 	}
 	var lines []string
 	for _, name := range names {

@@ -5,6 +5,9 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/RealSocius/tlsinv/capture"
+	"github.com/RealSocius/tlsinv/internal/docker"
 )
 
 // Check is one finding of Test.
@@ -71,7 +74,7 @@ func serverChecks(s *Server) []check {
 			check{"docker", "sudo -n docker info --format '{{.ServerVersion}}'"},
 			check{"internet (image build)", "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/"},
 			check{"duckdb", remoteDir + "/duckdb --version"},
-			check{"sensor image", "sudo -n docker image inspect tlsinv-sensor --format '{{.Id}}'"})
+			check{"sensor image", "sudo -n docker image inspect " + docker.SensorImage + " --format '{{.Id}}'"})
 	}
 	if s.Capture.Interface != "" || len(s.Capture.Networks) > 0 {
 		checks = append(checks, check{"sensor", "sudo -n " + remoteBinary + " capture status"})
@@ -101,6 +104,7 @@ func parseChecks(res string, checks []check) map[int]Check {
 	return results
 }
 
+// Start starts the sensor on an ssh server and returns what it printed.
 func Start(s *Server) (string, error) {
 	if err := s.requireSSH("start"); err != nil {
 		return "", err
@@ -110,7 +114,7 @@ func Start(s *Server) (string, error) {
 		specs = append(specs, ShellQuote(s.Capture.Interface))
 	}
 	for _, n := range s.Capture.Networks {
-		specs = append(specs, ShellQuote("docker:"+n))
+		specs = append(specs, ShellQuote(capture.NetworkPrefix+n))
 	}
 	if len(specs) == 0 {
 		return "", fmt.Errorf("%s has no capture interface or network configured", s.Name)
@@ -133,6 +137,7 @@ func Start(s *Server) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
+// Stop stops the sensor on an ssh server.
 func Stop(s *Server) error {
 	if err := s.requireSSH("stop"); err != nil {
 		return err
@@ -141,6 +146,7 @@ func Stop(s *Server) error {
 	return err
 }
 
+// Status is the sensor state on an ssh server.
 func Status(s *Server) (string, error) {
 	if err := s.requireSSH("status"); err != nil {
 		return "", err
@@ -180,6 +186,7 @@ func PrintChecks(w io.Writer, checks []Check) int {
 	return failed
 }
 
+// LastLine is the last line of s, trimmed.
 func LastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return lines[len(lines)-1]

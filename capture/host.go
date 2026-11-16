@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -14,10 +13,10 @@ import (
 	"github.com/RealSocius/tlsinv/run"
 )
 
-// networkPrefix names a Docker network instead of an interface: the sensor
+// NetworkPrefix names a Docker network instead of an interface: the sensor
 // then records on its bridge, where containers appear with their own
 // addresses before the host rewrites them to its own.
-const networkPrefix = "docker:"
+const NetworkPrefix = "docker:"
 
 // The oracle on a host is a transient systemd unit, like the native sensor:
 // restarted after a crash, gone when stopped.
@@ -73,7 +72,7 @@ func sensorsOf(specs []string) (sensors map[string]string, names, networks []str
 	sensors = map[string]string{}
 	for _, spec := range specs {
 		name, iface := spec, spec
-		if pattern, ok := strings.CutPrefix(spec, networkPrefix); ok {
+		if pattern, ok := strings.CutPrefix(spec, NetworkPrefix); ok {
 			if name, iface, err = resolveNetwork(pattern); err != nil {
 				return nil, nil, nil, err
 			}
@@ -142,7 +141,7 @@ func refreshRun(r run.Run, sensorOf map[string]string, live []string, opts Optio
 	for network := range sensorOf {
 		networks = append(networks, network)
 	}
-	sort.Strings(networks)
+	slices.Sort(networks)
 	return mapContainers(r, networks)
 }
 
@@ -166,7 +165,7 @@ func startNewSensors(r run.Run, sensorOf map[string]string, live []string, opts 
 		return err
 	}
 	for _, spec := range strings.Fields(meta.Interface) {
-		pattern, ok := strings.CutPrefix(spec, networkPrefix)
+		pattern, ok := strings.CutPrefix(spec, NetworkPrefix)
 		if !ok {
 			continue
 		}
@@ -301,7 +300,7 @@ func mapContainers(r run.Run, networks []string) error {
 	if err != nil {
 		return err
 	}
-	stamp := time.Now().UTC().Format("20060102T150405Z")
+	stamp := time.Now().UTC().Format(run.StampLayout)
 	if err := os.WriteFile(r.Path(run.Raw, "images."+stamp+".jsonl"), []byte(images), 0o644); err != nil {
 		return err
 	}

@@ -30,6 +30,7 @@ type provenance struct {
 	Versions []string `json:"versions"`
 }
 
+// Process seals a run's inputs and writes its derived tables.
 func Process(r run.Run, out io.Writer) error {
 	if err := keepOpenFileLimit(); err != nil {
 		return err
@@ -47,8 +48,17 @@ func Process(r run.Run, out io.Writer) error {
 	if err := checkProvenance(r); err != nil {
 		return err
 	}
-	if err := zeekPending(r, pcaps, out); err != nil {
-		return err
+	var todo []string
+	for _, pcap := range pcaps {
+		if _, err := os.Stat(r.Path(run.PcapSSLDir, run.DerivedName(pcap)+".json")); err != nil {
+			todo = append(todo, pcap)
+		}
+	}
+	if len(todo) > 0 {
+		fmt.Fprintf(out, "zeek over %d pcaps …\n", len(todo))
+		if err := zeek(r, todo, out); err != nil {
+			return err
+		}
 	}
 	if err := writeTables(r, pcaps, records); err != nil {
 		return err
@@ -77,20 +87,6 @@ func inputs(r run.Run) (pcaps, records []string, err error) {
 	return pcaps, records, nil
 }
 
-func zeekPending(r run.Run, pcaps []string, out io.Writer) error {
-	var todo []string
-	for _, pcap := range pcaps {
-		if _, err := os.Stat(r.Path(run.PcapSSLDir, run.DerivedName(pcap)+".json")); err != nil {
-			todo = append(todo, pcap)
-		}
-	}
-	if len(todo) == 0 {
-		return nil
-	}
-	fmt.Fprintf(out, "zeek over %d pcaps …\n", len(todo))
-	return zeek(r, todo, out)
-}
-
 func writeTables(r run.Run, pcaps, records []string) error {
 	if len(pcaps) > 0 {
 		// filename keeps the source pcap next to every record: a lab pcap is
@@ -107,30 +103,25 @@ func writeTables(r run.Run, pcaps, records []string) error {
 	}
 	handshakes := `SELECT * FROM '` + run.PcapSSL + `'`
 	if len(records) > 0 {
-		if streams["ssl"] == 0 {
+		if streams[run.StreamSSL] == 0 {
 			return fmt.Errorf("%s: the records hold no TLS handshake yet", r.Dir)
 		}
-		handshakes = recordsOf("ssl")
+		handshakes = recordsOf(run.StreamSSL)
 	}
-	if err := writeSideStreams(r, streams); err != nil {
-		return err
-	}
-	// Zeek writes an ssl record without JA4 when it saw the connection's TLS
-	// but not its ClientHello (B30); that is no fingerprint, so it is NULL here
-	// like a connection without TLS, not an empty value counted as one.
-	return duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4, '') AS ja4) FROM (`+handshakes+`)) TO '`+run.SSL+`' (FORMAT parquet)`)
-}
-
-func writeSideStreams(r run.Run, streams map[string]int) error {
-	if streams["capture_loss"] > 0 {
-		if err := duck.Exec(r.Dir, `COPY (`+recordsOf("capture_loss")+`) TO '`+run.CaptureLoss+`' (FORMAT parquet)`); err != nil {
+	if streams[run.StreamCaptureLoss] > 0 {
+		if err := duck.Exec(r.Dir, `COPY (`+recordsOf(run.StreamCaptureLoss)+`) TO '`+run.CaptureLoss+`' (FORMAT parquet)`); err != nil {
 			return err
 		}
 	}
-	if streams["http"] > 0 {
-		return duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4h, '') AS ja4h) FROM (`+recordsOf("http")+`)) TO '`+run.Derived+`/http.parquet' (FORMAT parquet)`)
+	if streams[run.StreamHTTP] > 0 {
+		if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4h, '') AS ja4h) FROM (`+recordsOf(run.StreamHTTP)+`)) TO '`+run.Derived+`/http.parquet' (FORMAT parquet)`); err != nil {
+			return err
+		}
 	}
-	return nil
+	// Zeek writes an ssl record without JA4 when it saw the connection's TLS
+	// but not its ClientHello; that is no fingerprint, so it is NULL here
+	// like a connection without TLS, not an empty value counted as one.
+	return duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4, '') AS ja4) FROM (`+handshakes+`)) TO '`+run.SSL+`' (FORMAT parquet)`)
 }
 
 // recordsOf reads one stream of the sensor's records; filename keeps the

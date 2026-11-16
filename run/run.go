@@ -15,18 +15,28 @@ import (
 	"path"
 	"path/filepath"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
 
+// Layout of every run. ProfileSite is a run a sensor opened on its own;
+// StampLayout is the UTC time of run ids and file stamps.
 const (
-	Checksums  = "SHA256SUMS"
-	MetaFile   = "meta.json"
-	Raw        = "raw"
-	Derived    = "derived"
-	DirPattern = "*-*"
-	idLayout   = "20060102T150405Z"
+	ProfileSite = "site"
+	Checksums   = "SHA256SUMS"
+	MetaFile    = "meta.json"
+	Raw         = "raw"
+	Derived     = "derived"
+	DirPattern  = "*-*"
+	StampLayout = "20060102T150405Z"
+)
+
+// Zeek streams the sensor keeps as records.
+const (
+	StreamSSL         = "ssl"
+	StreamCaptureLoss = "capture_loss"
+	StreamHTTP        = "http"
 )
 
 // Tables and files derived from a run, relative to its directory.
@@ -56,16 +66,20 @@ func PcapDir(sensor string) string   { return path.Join(pcapDir, sensor) }
 func RecordDir(sensor string) string { return path.Join(recordDir, sensor) }
 func LiveDir(sensor string) string   { return path.Join(liveDir, sensor) }
 
+// OracleFile is where the oracle of host writes.
 func OracleFile(host string) string { return path.Join(Raw, host+".oracle.json") }
 
+// ContainerMap is the container-to-address map taken at stamp.
 func ContainerMap(stamp string) string { return path.Join(Raw, containerMapPrefix+stamp+".json") }
 
+// ContainerMapStamp is the stamp of a ContainerMap file.
 func ContainerMapStamp(file string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(filepath.Base(file), containerMapPrefix), ".json")
 }
 
 const containerMapPrefix = "containers."
 
+// Run is one run directory.
 type Run struct{ Dir string }
 
 // Code identifies the tlsinv build that produced a run.
@@ -81,6 +95,7 @@ func root() string {
 	return "runs"
 }
 
+// AbsRoot is the runs directory, $TLSINV_RUNS or ./runs, made absolute.
 func AbsRoot() string {
 	dir, err := filepath.Abs(root())
 	if err != nil {
@@ -89,10 +104,11 @@ func AbsRoot() string {
 	return dir
 }
 
+// New creates a run of profile starting now.
 func New(profile string) (Run, error) { return newAt(profile, time.Now()) }
 
 func newAt(profile string, start time.Time) (Run, error) {
-	dir, err := filepath.Abs(filepath.Join(root(), start.UTC().Format(idLayout)+"-"+profile))
+	dir, err := filepath.Abs(filepath.Join(root(), start.UTC().Format(StampLayout)+"-"+profile))
 	if err != nil {
 		return Run{}, err
 	}
@@ -133,6 +149,7 @@ func Resolve(arg string) (Run, error) {
 	}
 }
 
+// List lists the runs in the runs directory, oldest first.
 func List() ([]Run, error) { return ListIn(root()) }
 
 // ListIn lists the runs in dir, oldest first.
@@ -141,7 +158,7 @@ func ListIn(dir string) ([]Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(matches)
+	slices.Sort(matches)
 	runs := make([]Run, 0, len(matches))
 	for _, m := range matches {
 		if info, err := os.Stat(m); err == nil && info.IsDir() {
@@ -151,9 +168,11 @@ func ListIn(dir string) ([]Run, error) {
 	return runs, nil
 }
 
+// ID is the run's UTC start; Profile is what recorded it.
 func (r Run) ID() string      { return strings.SplitN(filepath.Base(r.Dir), "-", 2)[0] }
 func (r Run) Profile() string { return strings.SplitN(filepath.Base(r.Dir), "-", 2)[1] }
 
+// Path joins elem onto the run directory.
 func (r Run) Path(elem ...string) string {
 	return filepath.Join(append([]string{r.Dir}, elem...)...)
 }
@@ -322,10 +341,11 @@ func (r Run) Verify() ([]string, error) {
 // SetDerivedAside renames derived/ to derived.replaced-<UTC>/, so a rebuild
 // starts empty and the tables it replaces stay available for comparison.
 func (r Run) SetDerivedAside() (string, error) {
-	kept := r.Path(Derived + ".replaced-" + time.Now().UTC().Format(idLayout))
+	kept := r.Path(Derived + ".replaced-" + time.Now().UTC().Format(StampLayout))
 	return kept, os.Rename(r.Path(Derived), kept)
 }
 
+// RequireDerived fails when the run is not processed yet.
 func (r Run) RequireDerived() error {
 	if _, err := os.Stat(r.Path(SSL)); err != nil {
 		return fmt.Errorf("%s: no "+SSL+", run 'tlsinv process' first", r.Dir)
@@ -429,8 +449,7 @@ func (r Run) Records() ([]string, error) {
 }
 
 // files lists the regular files matching the patterns, relative to the run.
-// A directory with a matching name exists in at least one lab run (B20 in the
-// thesis journal) and is not data.
+// Lab runs contain directories with matching names; they are not data.
 func (r Run) files(patterns ...string) ([]string, error) {
 	var files []string
 	for _, pattern := range patterns {
@@ -450,6 +469,6 @@ func (r Run) files(patterns ...string) ([]string, error) {
 			files = append(files, rel)
 		}
 	}
-	sort.Strings(files)
+	slices.Sort(files)
 	return files, nil
 }

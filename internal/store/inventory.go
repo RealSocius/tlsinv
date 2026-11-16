@@ -17,7 +17,7 @@ import (
 	"github.com/RealSocius/tlsinv/run"
 )
 
-// Service is, until the resolver exists, one JA4 fingerprint seen from a host.
+// Service is one JA4 fingerprint seen from a host.
 type Service struct {
 	JA4        string               `json:"ja4"`
 	Handshakes int                  `json:"handshakes"`
@@ -28,12 +28,14 @@ type Service struct {
 	Client     topology.Fingerprint `json:"client"`
 }
 
+// Host is an address with the services seen from it.
 type Host struct {
 	IP       string    `json:"ip"`
 	Name     string    `json:"name"`
 	Services []Service `json:"services"`
 }
 
+// Handshake is one handshake of a processed run.
 type Handshake struct {
 	Time time.Time `json:"time"`
 	Run  string    `json:"run"`

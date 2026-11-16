@@ -75,11 +75,6 @@ func liveTickCmd(gen int) tea.Cmd {
 	return tea.Tick(livePoll, func(time.Time) tea.Msg { return liveFeedTickMsg{gen} })
 }
 
-func (v *liveView) add(classes topology.Classes, msg livePollMsg) {
-	v.err, v.polled = msg.err, time.Now()
-	v.edges.Add(classes, msg.events, v.polled)
-}
-
 func (v liveView) key(m model, key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "space", " ":
@@ -127,7 +122,7 @@ func (m model) renderLive(width, height int) string {
 	sources := topology.Sources(v.edges.Edges(m.cfg.Classes(), time.Now()))
 	head := v.head(sources)
 	if len(sources) == 0 {
-		return head + "\n" + styDim.Render("\nNo live data. Live data comes from runs that are recording: start a capture\n(tlsinv capture start, or experiment/lab/lab.sh start) and traffic appears here within seconds.")
+		return head + "\n" + styDim.Render("\nNo live data. Live data comes from runs that are recording: start a capture\n(tlsinv capture start) and traffic appears here within seconds.")
 	}
 
 	sel := min(v.source, len(sources)-1)
@@ -199,7 +194,6 @@ func liveDetail(src topology.Source, e topology.LiveEdge, width int) []string {
 	return rows
 }
 
-// wrap breaks text at spaces into lines of at most width.
 func wrap(text string, width int) []string {
 	var lines []string
 	line := ""

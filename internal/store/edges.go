@@ -29,7 +29,7 @@ func Edges(classes topology.Classes, s *server.Server) ([]topology.Edge, error) 
 	}
 	// A destination is its server name where the client sent one: services
 	// behind a CDN answer from many changing addresses, and grouping by address
-	// split one connection into many.
+	// would split one connection into many.
 	err = duck.JSON(s.DataDir(), `SELECT ip, min(dst) AS dst, count(DISTINCT dst) AS addresses, coalesce(sni, '') AS sni, ja4, count(*) AS n,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
 			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS processes,
@@ -81,6 +81,7 @@ func KnownHosts(s *server.Server) (map[string]string, error) {
 	return known, nil
 }
 
+// NameOf is the config name of addr, else its machine name, else addr.
 func NameOf(s *server.Server, known map[string]string, addr string) string {
 	if n := s.HostName(addr); n != addr {
 		return n

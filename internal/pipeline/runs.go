@@ -28,6 +28,7 @@ const (
 	StepIntegrity Step = "integrity"
 )
 
+// Steps is every step in pipeline order.
 var Steps = []Step{StepProcess, StepLabel, StepVerify, StepIntegrity}
 
 // RunState says whether a run is still being written, was given up, or is
@@ -62,6 +63,7 @@ var stepResults = map[Step]struct{ output, summary string }{
 			(SELECT count(*) FROM '` + run.Gaps + `') || ' gaps'`},
 }
 
+// Runs lists the server's runs, newest first.
 func Runs(s *server.Server) ([]RunInfo, error) {
 	runs, err := run.ListIn(s.DataDir())
 	if err != nil {
@@ -101,7 +103,7 @@ func Runs(s *server.Server) ([]RunInfo, error) {
 // knows no machines, so integrity expects the hosts named for the server.
 func RunStep(cfg *server.Config, s *server.Server, r run.Run, step Step) (string, error) {
 	var expected []string
-	if r.Profile() == "site" && step == StepIntegrity {
+	if r.Profile() == run.ProfileSite && step == StepIntegrity {
 		for ip := range s.Hosts {
 			expected = append(expected, ip)
 		}
@@ -109,7 +111,7 @@ func RunStep(cfg *server.Config, s *server.Server, r run.Run, step Step) (string
 			return "", fmt.Errorf("name the hosts of %s first; integrity needs to know which hosts to expect", s.Name)
 		}
 	}
-	if s.Connection.Type == "ssh" {
+	if s.Connection.Type == server.ConnectionSSH {
 		return server.RemoteStep(cfg, s, r.ID(), string(step), expected...)
 	}
 	var out bytes.Buffer
@@ -145,7 +147,7 @@ func Summary(r run.Run, step Step) (string, error) {
 // pcapCount is the run's pcaps, counted on disk for a local server and taken
 // from the last sync for an ssh server, whose pcaps stay where they are.
 func pcapCount(s *server.Server, r run.Run) (int, error) {
-	if s.Connection.Type == "local" {
+	if s.Connection.Type == server.ConnectionLocal {
 		pcaps, err := r.Pcaps()
 		return len(pcaps), err
 	}
@@ -162,7 +164,7 @@ func pcapCount(s *server.Server, r run.Run) (int, error) {
 // Refresh brings a server's processed data up to date: an ssh server syncs,
 // a local one processes the runs still recording.
 func Refresh(cfg *server.Config, s *server.Server, progress io.Writer) error {
-	if s.Connection.Type == "ssh" {
+	if s.Connection.Type == server.ConnectionSSH {
 		return server.Sync(cfg, s, progress)
 	}
 	runs, err := Runs(s)

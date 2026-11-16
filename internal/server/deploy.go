@@ -9,6 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/RealSocius/tlsinv/capture"
+	"github.com/RealSocius/tlsinv/internal/docker"
 )
 
 const (
@@ -53,7 +56,7 @@ func Deploy(s *Server, binary string, progress io.Writer) error {
 		}
 		fmt.Fprintln(progress, "installed duckdb", duckdbVersion)
 	}
-	if _, err := s.Run("sudo -n docker image inspect tlsinv-sensor >/dev/null 2>&1"); err == nil {
+	if _, err := s.Run("sudo -n docker image inspect " + docker.SensorImage + " >/dev/null 2>&1"); err == nil {
 		fmt.Fprintln(progress, "sensor image present")
 		return nil
 	}
@@ -140,10 +143,10 @@ func Remove(s *Server, progress io.Writer) error {
 	if err := s.requireSSH("remove"); err != nil {
 		return err
 	}
-	if _, err := s.Run("sudo -n " + remoteBinary + " capture status 2>/dev/null | grep -qv '^not running$' && sudo -n " + remoteBinary + " capture stop; true"); err != nil {
+	if _, err := s.Run("sudo -n " + remoteBinary + " capture status 2>/dev/null | grep -qv '^" + capture.NotRunning + "$' && sudo -n " + remoteBinary + " capture stop; true"); err != nil {
 		return err
 	}
-	if _, err := s.Run("sudo -n docker rmi -f tlsinv-sensor tlsinv-verify >/dev/null 2>&1; sudo -n rm -rf " + remoteDir); err != nil {
+	if _, err := s.Run("sudo -n docker rmi -f " + docker.SensorImage + " " + docker.VerifyImage + " >/dev/null 2>&1; sudo -n rm -rf " + remoteDir); err != nil {
 		return err
 	}
 	fmt.Fprintf(progress, "removed tlsinv from %s; runs kept in %s\n", s.Name, s.Runs)
