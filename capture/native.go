@@ -47,14 +47,21 @@ func stopNative() error {
 	if err != nil {
 		return fmt.Errorf("native sensor running but its state is missing: %w", err)
 	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 || lines[0] == "" {
+		return fmt.Errorf("%s: want the run directory and whether the sensor owns it on two lines, got %q", nativeState, data)
+	}
+	owns, err := strconv.ParseBool(lines[1])
+	if err != nil {
+		return fmt.Errorf("%s: second line: %w", nativeState, err)
+	}
 	if err := stopUnit(nativeUnit); err != nil {
 		return err
 	}
 	if err := os.Remove(nativeState); err != nil {
 		return err
 	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) == 2 && lines[1] == "true" {
+	if owns {
 		return run.Run{Dir: lines[0]}.SealAll()
 	}
 	return nil
