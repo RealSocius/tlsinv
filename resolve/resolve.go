@@ -48,7 +48,7 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 	if opts.Unit != "observation" && opts.Unit != "host" {
 		return "", fmt.Errorf("bootstrap unit %q: use observation or host", opts.Unit)
 	}
-	all, err := Load(r.Dir, opts.StacksCSV, opts.Level)
+	all, err := load(r.Dir, opts.StacksCSV, opts.Level)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +75,7 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 		"seed": opts.Seed, "alpha_fixed": opts.Alpha, "holdout": opts.Holdout, "handshakes": len(all)}
 	// Deduplicated once on the finest regime's features, so every regime
 	// predicts the same observations and the regimes can be compared.
-	fit, cal, test, err := opts.Split.Apply(Dedup(all, Regimes[len(Regimes)-1].Feats, opts.Window))
+	fit, cal, test, err := opts.Split.apply(dedup(all, regimes[len(regimes)-1].feats, opts.Window))
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +85,7 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 	config["parts"] = map[string]any{"fit": len(fit), "calibrate": len(cal), "test": len(test), "classes": classCounts(fit, cal, test)}
 	fmt.Fprintf(progress, "%d fit, %d calibrate, %d test observations\n", len(fit), len(cal), len(test))
 	var res results
-	for _, reg := range Regimes {
+	for _, reg := range regimes {
 		for _, name := range models {
 			if err := res.add(reg, name, fit, cal, test, opts); err != nil {
 				return "", err
@@ -96,7 +96,7 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 	if err := writeJSON(filepath.Join(out, "config.json"), config); err != nil {
 		return "", err
 	}
-	if err := writeJSON(filepath.Join(out, "model.json"), SavedModel{Run: r.ID(), Code: code, Level: opts.Level,
+	if err := writeJSON(filepath.Join(out, "model.json"), savedModel{Run: r.ID(), Code: code, Level: opts.Level,
 		Window: opts.Window.String(), Alpha: opts.Alpha, Fit: fit, Calibrate: cal}); err != nil {
 		return "", err
 	}
@@ -110,54 +110,54 @@ type results struct {
 
 // add fits a model of one regime on fit, both calibrators on cal, and
 // measures on test.
-func (res *results) add(reg Regime, name string, fit, cal, test []Obs, opts Options) error {
+func (res *results) add(reg regime, name string, fit, cal, test []observation, opts Options) error {
 	seen := map[string]bool{}
 	for _, o := range fit {
 		seen[o.F[featJA4]] = true
 	}
-	calPred, testPred, about, err := fitAndPredict(name, fit, cal, test, reg.Feats, opts.Alpha)
+	calPred, testPred, about, err := fitAndPredict(name, fit, cal, test, reg.feats, opts.Alpha)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", reg.Name, name, err)
+		return fmt.Errorf("%s %s: %w", reg.name, name, err)
 	}
-	about["model"], about["regime"] = name, reg.Name
+	about["model"], about["regime"] = name, reg.name
 	z := make([]float64, len(cal))
 	right := make([]bool, len(cal))
 	for i, p := range calPred {
-		class, conf, lo := p.Top()
+		class, conf, lo := p.top()
 		z[i], right[i] = lo, class == cal[i].Label
-		res.calibration = append(res.calibration, map[string]any{"model": name, "regime": reg.Name, "host": cal[i].Host,
+		res.calibration = append(res.calibration, map[string]any{"model": name, "regime": reg.name, "host": cal[i].Host,
 			"t": cal[i].T, "true": cal[i].Label, "pred": class, "p": conf, "log_odds": clampLogOdds(lo), "correct": right[i]})
 	}
-	platt, err := FitPlatt(z, right)
+	platt, err := fitPlatt(z, right)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", reg.Name, name, err)
+		return fmt.Errorf("%s %s: %w", reg.name, name, err)
 	}
-	iso := FitIsotonic(z, right)
+	iso := fitIsotonic(z, right)
 	about["platt"], about["isotonic"] = platt, iso
 	res.fitted = append(res.fitted, about)
-	scored := map[string][]Scored{}
+	scored := map[string][]scoredObservation{}
 	for _, c := range calibrators {
-		m := map[string]Calibrator{"none": Uncalibrated{}, "platt": platt, "isotonic": iso}[c]
+		m := map[string]calibrator{"none": uncalibrated{}, "platt": platt, "isotonic": iso}[c]
 		for i, p := range testPred {
 			scored[c] = append(scored[c], score(test[i], p, m))
 		}
 	}
-	tag := map[string]any{"model": name, "regime": reg.Name}
+	tag := map[string]any{"model": name, "regime": reg.name}
 	for _, c := range calibrators {
 		for i, s := range scored[c] {
-			_, _, lo := testPred[i].Top()
-			res.predictions = append(res.predictions, with(tag, "calibrator", c, "host", s.Host, "t", test[i].T,
-				"true", s.True, "pred", s.Pred, "q", s.Q, "log_odds", clampLogOdds(lo), "correct", s.Correct,
+			_, _, lo := testPred[i].top()
+			res.predictions = append(res.predictions, with(tag, "calibrator", c, "host", s.host, "t", test[i].T,
+				"true", s.label, "pred", s.pred, "q", s.q, "log_odds", clampLogOdds(lo), "correct", s.correct,
 				"ja4_seen", seen[test[i].F[featJA4]]))
 		}
-		for _, b := range EqualWidth(scored[c], 15) {
-			res.reliability = append(res.reliability, with(tag, "calibrator", c, "binning", "width-15", "lower", b.Lower, "upper", b.Upper, "n", b.N, "conf", b.Conf, "acc", b.Acc))
+		for _, b := range equalWidth(scored[c], 15) {
+			res.reliability = append(res.reliability, with(tag, "calibrator", c, "binning", "width-15", "lower", b.lower, "upper", b.upper, "n", b.n, "conf", b.conf, "acc", b.acc))
 		}
-		for _, b := range EqualMass(scored[c], 15) {
-			res.reliability = append(res.reliability, with(tag, "calibrator", c, "binning", "mass-15", "lower", b.Lower, "upper", b.Upper, "n", b.N, "conf", b.Conf, "acc", b.Acc))
+		for _, b := range equalMass(scored[c], 15) {
+			res.reliability = append(res.reliability, with(tag, "calibrator", c, "binning", "mass-15", "lower", b.lower, "upper", b.upper, "n", b.n, "conf", b.conf, "acc", b.acc))
 		}
-		for _, p := range AccuracyCoverage(scored[c], taus()) {
-			res.coverage = append(res.coverage, with(tag, "calibrator", c, "tau", p.Tau, "coverage", p.Coverage, "accuracy", p.Accuracy, "kept", p.Kept))
+		for _, p := range accuracyCoverage(scored[c], taus()) {
+			res.coverage = append(res.coverage, with(tag, "calibrator", c, "tau", p.tau, "coverage", p.coverage, "accuracy", p.accuracy, "kept", p.kept))
 		}
 		for k, v := range pointMetrics(scored[c]) {
 			res.metrics = append(res.metrics, with(tag, "calibrator", c, "metric", k, "estimate", v))
@@ -166,9 +166,9 @@ func (res *results) add(reg Regime, name string, fit, cal, test []Obs, opts Opti
 	names, intervals := bootstrapped(scored, units(test, opts.Unit), opts)
 	for i, iv := range intervals {
 		calibrator, metric, _ := strings.Cut(names[i], "|")
-		res.metrics = append(res.metrics, with(tag, "calibrator", calibrator, "metric", metric, "estimate", iv.Estimate,
-			"percentile_lo", iv.PercentileLo, "percentile_hi", iv.PercentileHi, "bca_lo", nanToNil(iv.BCaLo), "bca_hi", nanToNil(iv.BCaHi),
-			"resamples", iv.Resamples, "unit", opts.Unit))
+		res.metrics = append(res.metrics, with(tag, "calibrator", calibrator, "metric", metric, "estimate", iv.estimate,
+			"percentile_lo", iv.percentileLo, "percentile_hi", iv.percentileHi, "bca_lo", nanToNil(iv.bcaLo), "bca_hi", nanToNil(iv.bcaHi),
+			"resamples", iv.resamples, "unit", opts.Unit))
 	}
 	return nil
 }
@@ -183,34 +183,34 @@ func (res *results) write(out string) error {
 	return nil
 }
 
-func fitAndPredict(name string, fit, cal, test []Obs, feats []int, fixedAlpha float64) (calPred, testPred []Prediction, about map[string]any, err error) {
+func fitAndPredict(name string, fit, cal, test []observation, feats []int, fixedAlpha float64) (calPred, testPred []prediction, about map[string]any, err error) {
 	about = map[string]any{}
-	var m Model
+	var m model
 	switch name {
 	case "nb", "nb-w1":
 		weighted := name == "nb"
 		alpha, scores, unscored := fixedAlpha, map[float64]float64{}, 0
 		if fixedAlpha == 0 {
-			if alpha, scores, unscored, err = SelectAlpha(fit, feats, weighted); err != nil {
+			if alpha, scores, unscored, err = selectAlpha(fit, feats, weighted); err != nil {
 				return nil, nil, nil, err
 			}
 		}
-		nb := FitNaiveBayes(fit, feats, alpha, weighted)
+		nb := fitNaiveBayes(fit, feats, alpha, weighted)
 		weights := map[string]float64{}
 		for i, f := range feats {
-			weights[featureNames[f]] = nb.Weights[i]
+			weights[featureNames[f]] = nb.weights[i]
 		}
 		alphaScores := map[string]float64{}
 		for a, s := range scores {
 			alphaScores[fmt.Sprint(a)] = s
 		}
 		about["alpha"], about["alpha_scores"], about["alpha_unscored"], about["weights"] = alpha, alphaScores, unscored, weights
-		about["alpha_at_grid_edge"] = fixedAlpha == 0 && (alpha == AlphaGrid[0] || alpha == AlphaGrid[len(AlphaGrid)-1])
+		about["alpha_at_grid_edge"] = fixedAlpha == 0 && (alpha == alphaGrid[0] || alpha == alphaGrid[len(alphaGrid)-1])
 		m = nb
 	case "majority":
-		m = FitMajority(fit, feats)
+		m = fitMajority(fit, feats)
 	case "boost":
-		preds, versions, err := Boost(fit, append(append([]Obs(nil), cal...), test...), feats)
+		preds, versions, err := boost(fit, append(append([]observation(nil), cal...), test...), feats)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -218,22 +218,22 @@ func fitAndPredict(name string, fit, cal, test []Obs, feats []int, fixedAlpha fl
 		return preds[:len(cal)], preds[len(cal):], about, nil
 	}
 	for _, o := range cal {
-		calPred = append(calPred, m.Predict(o))
+		calPred = append(calPred, m.predict(o))
 	}
 	for _, o := range test {
-		testPred = append(testPred, m.Predict(o))
+		testPred = append(testPred, m.predict(o))
 	}
 	return calPred, testPred, about, nil
 }
 
 // pointMetrics are the statistics reported without an interval; the
 // headline ones, ECE with 15 bins among them, come from bootstrapped.
-func withoutClasses(fit, cal []Obs, classes []string) ([]Obs, []Obs, error) {
+func withoutClasses(fit, cal []observation, classes []string) ([]observation, []observation, error) {
 	if len(classes) == 0 {
 		return fit, cal, nil
 	}
-	keep := func(obs []Obs) []Obs {
-		var out []Obs
+	keep := func(obs []observation) []observation {
+		var out []observation
 		for _, o := range obs {
 			if !slices.Contains(classes, o.Label) {
 				out = append(out, o)
@@ -248,23 +248,23 @@ func withoutClasses(fit, cal []Obs, classes []string) ([]Obs, []Obs, error) {
 	return fit, cal, nil
 }
 
-func pointMetrics(s []Scored) map[string]float64 {
+func pointMetrics(s []scoredObservation) map[string]float64 {
 	out := map[string]float64{"n": float64(len(s))}
 	for _, m := range eceBins {
 		if m != 15 {
-			out[fmt.Sprintf("ece_width_%d", m)] = ECE(EqualWidth(s, m))
+			out[fmt.Sprintf("ece_width_%d", m)] = ece(equalWidth(s, m))
 		}
 	}
-	d := Decompose(s, EqualWidth(s, 15))
-	out["brier_reliability"], out["brier_resolution"], out["brier_uncertainty"], out["brier_within"] = d.Reliability, d.Resolution, d.Uncertainty, d.Within
-	out["precision_macro"], out["recall_macro"] = MacroPR(s)
+	d := decompose(s, equalWidth(s, 15))
+	out["brier_reliability"], out["brier_resolution"], out["brier_uncertainty"], out["brier_within"] = d.reliability, d.resolution, d.uncertainty, d.within
+	out["precision_macro"], out["recall_macro"] = macroPR(s)
 	return out
 }
 
 // bootstrapped returns intervals for the headline statistics of every
 // calibrator and for the paired differences of ECE and both Brier scores
 // between calibrators, all from the same resamples.
-func bootstrapped(scored map[string][]Scored, units [][]int, opts Options) ([]string, []Interval) {
+func bootstrapped(scored map[string][]scoredObservation, units [][]int, opts Options) ([]string, []interval) {
 	var names []string
 	for _, c := range calibrators {
 		for _, m := range []string{"accuracy", "ece_width_15", "ece_mass_15", "brier", "brier_multiclass"} {
@@ -282,12 +282,12 @@ func bootstrapped(scored map[string][]Scored, units [][]int, opts Options) ([]st
 		value := map[string]float64{}
 		var v []float64
 		for _, c := range calibrators {
-			s := make([]Scored, len(idx))
+			s := make([]scoredObservation, len(idx))
 			for i, j := range idx {
 				s[i] = scored[c][j]
 			}
-			value[c+"|ece_width_15"], value[c+"|brier"], value[c+"|brier_multiclass"] = ECE(EqualWidth(s, 15)), Brier(s), MulticlassBrier(s)
-			v = append(v, Accuracy(s), value[c+"|ece_width_15"], ECE(EqualMass(s, 15)), value[c+"|brier"], value[c+"|brier_multiclass"])
+			value[c+"|ece_width_15"], value[c+"|brier"], value[c+"|brier_multiclass"] = ece(equalWidth(s, 15)), brier(s), multiclassBrier(s)
+			v = append(v, accuracy(s), value[c+"|ece_width_15"], ece(equalMass(s, 15)), value[c+"|brier"], value[c+"|brier_multiclass"])
 		}
 		for _, m := range paired {
 			for _, p := range pairs {
@@ -296,12 +296,12 @@ func bootstrapped(scored map[string][]Scored, units [][]int, opts Options) ([]st
 		}
 		return v
 	}
-	return names, Bootstrap(units, stat, opts.Resamples, opts.Seed, 0.95)
+	return names, bootstrap(units, stat, opts.Resamples, opts.Seed, 0.95)
 }
 
 // units groups test observations for resampling: each on its own, or all of
 // one host together.
-func units(test []Obs, unit string) [][]int {
+func units(test []observation, unit string) [][]int {
 	if unit == "observation" {
 		u := make([][]int, len(test))
 		for i := range test {
@@ -325,7 +325,7 @@ func units(test []Obs, unit string) [][]int {
 	return u
 }
 
-func classCounts(parts ...[]Obs) map[string][3]int {
+func classCounts(parts ...[]observation) map[string][3]int {
 	out := map[string][3]int{}
 	for i, p := range parts {
 		for _, o := range p {

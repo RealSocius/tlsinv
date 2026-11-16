@@ -2,6 +2,7 @@ package kit
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -31,7 +32,7 @@ func Links(edges []Edge) []Link {
 		l.Handshakes += e.Handshakes
 		l.New = l.New || e.New
 		for _, p := range e.Processes {
-			if !contains(l.Labels, p) {
+			if !slices.Contains(l.Labels, p) {
 				l.Labels = append(l.Labels, p)
 			}
 		}
@@ -127,13 +128,4 @@ func Graph(cfg *Config, edges []Edge, format string) (string, error) {
 		return "", fmt.Errorf("format %q: use mermaid or dot", format)
 	}
 	return b.String(), nil
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

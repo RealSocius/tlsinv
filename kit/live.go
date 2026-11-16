@@ -19,8 +19,6 @@ import (
 type LiveEvent struct {
 	Time     time.Time   `json:"time"`
 	Server   string      `json:"server"`
-	Run      string      `json:"run"`
-	Sensor   string      `json:"sensor"`
 	From     string      `json:"from"`
 	FromPort int         `json:"from_port"`
 	FromName string      `json:"from_name"`
@@ -76,13 +74,8 @@ func (lr *LiveReader) Poll() ([]LiveEvent, error) {
 			return nil, fmt.Errorf("%s: %w", l.path, err)
 		}
 		lr.offsets[l.path] += consumed
-		parts := strings.Split(l.path, "/")
-		runID, sensor := strings.SplitN(parts[0], "-", 2)[0], ""
-		if len(parts) == 4 {
-			sensor = parts[2]
-		}
 		for _, e := range parsed {
-			e.Server, e.Run, e.Sensor = lr.server.Name, runID, sensor
+			e.Server = lr.server.Name
 			e.FromName, e.ToName = nameOf(lr.server, known, e.From), nameOf(lr.server, known, e.To)
 			events = append(events, e)
 		}

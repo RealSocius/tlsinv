@@ -31,15 +31,9 @@ type Host struct {
 }
 
 type Handshake struct {
-	Time   time.Time `json:"time"`
-	Run    string    `json:"run"`
-	Dst    string    `json:"dst"`
-	Port   int       `json:"port"`
-	SNI    string    `json:"sni"`
-	JA4S   string    `json:"ja4s"`
-	TLS    string    `json:"tls"`
-	Label  string    `json:"label"`
-	Cipher string    `json:"cipher"`
+	Time time.Time `json:"time"`
+	Run  string    `json:"run"`
+	Dst  string    `json:"dst"`
 }
 
 // Inventory lists every host the server's runs have seen, with the services
@@ -113,19 +107,11 @@ func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
 		where += " AND ja4 = " + literal(ja4)
 	}
 	var rows []struct {
-		Time   string `json:"time"`
-		Run    string `json:"run"`
-		Dst    string `json:"dst"`
-		Port   int    `json:"port"`
-		SNI    string `json:"sni"`
-		JA4S   string `json:"ja4s"`
-		TLS    string `json:"tls"`
-		Label  string `json:"label"`
-		Cipher string `json:"cipher"`
+		Time string `json:"time"`
+		Run  string `json:"run"`
+		Dst  string `json:"dst"`
 	}
-	err = query(s.DataDir(), `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run, dst, port,
-			coalesce(sni, '') AS sni, coalesce(ja4s, '') AS ja4s, coalesce(tls, '') AS tls,
-			coalesce(label, '') AS label, coalesce(cipher, '') AS cipher
+	err = query(s.DataDir(), `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run, dst
 		FROM (`+from+`) WHERE `+where+` ORDER BY t DESC LIMIT 500`, &rows)
 	if err != nil {
 		return nil, err
@@ -136,7 +122,7 @@ func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Handshake{Time: t, Run: r.Run, Dst: r.Dst, Port: r.Port, SNI: r.SNI, JA4S: r.JA4S, TLS: r.TLS, Label: r.Label, Cipher: r.Cipher})
+		out = append(out, Handshake{Time: t, Run: r.Run, Dst: r.Dst})
 	}
 	return out, nil
 }

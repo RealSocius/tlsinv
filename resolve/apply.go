@@ -13,18 +13,18 @@ import (
 	"github.com/RealSocius/tlsinv/run"
 )
 
-// SavedModel is everything needed to rebuild the fitted models and
+// savedModel is everything needed to rebuild the fitted models and
 // calibrators exactly: the fit and calibration observations of the lab and
 // how they were cut. Applying a model refits from them, so a run elsewhere
 // gets the lab's model without a single label of its own (D02).
-type SavedModel struct {
-	Run       string   `json:"run"`
-	Code      run.Code `json:"tlsinv"`
-	Level     string   `json:"level"`
-	Window    string   `json:"window"`
-	Alpha     float64  `json:"alpha_fixed"`
-	Fit       []Obs    `json:"fit"`
-	Calibrate []Obs    `json:"calibrate"`
+type savedModel struct {
+	Run       string        `json:"run"`
+	Code      run.Code      `json:"tlsinv"`
+	Level     string        `json:"level"`
+	Window    string        `json:"window"`
+	Alpha     float64       `json:"alpha_fixed"`
+	Fit       []observation `json:"fit"`
+	Calibrate []observation `json:"calibrate"`
 }
 
 // Apply predicts every handshake of run with the models saved in modelDir.
@@ -43,33 +43,33 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	obs = Dedup(obs, Regimes[len(Regimes)-1].Feats, window)
+	obs = dedup(obs, regimes[len(regimes)-1].feats, window)
 	fmt.Fprintf(progress, "%d observations after folding repeats in %s\n", len(obs), window)
 	out := r.Path("derived", "resolve", "apply-"+saved.Run+"-"+filepath.Base(modelDir))
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}
 	var predictions []map[string]any
-	for _, reg := range Regimes {
+	for _, reg := range regimes {
 		for _, name := range models {
-			calPred, preds, _, err := fitAndPredict(name, saved.Fit, saved.Calibrate, obs, reg.Feats, saved.Alpha)
+			calPred, preds, _, err := fitAndPredict(name, saved.Fit, saved.Calibrate, obs, reg.feats, saved.Alpha)
 			if err != nil {
-				return "", fmt.Errorf("%s %s: %w", reg.Name, name, err)
+				return "", fmt.Errorf("%s %s: %w", reg.name, name, err)
 			}
 			z := make([]float64, len(saved.Calibrate))
 			right := make([]bool, len(saved.Calibrate))
 			for i, p := range calPred {
-				class, _, lo := p.Top()
+				class, _, lo := p.top()
 				z[i], right[i] = lo, class == saved.Calibrate[i].Label
 			}
-			platt, err := FitPlatt(z, right)
+			platt, err := fitPlatt(z, right)
 			if err != nil {
 				return "", err
 			}
-			iso := FitIsotonic(z, right)
+			iso := fitIsotonic(z, right)
 			for i, p := range preds {
-				class, conf, lo := p.Top()
-				row := map[string]any{"model": name, "regime": reg.Name, "host": obs[i].Host, "t": obs[i].T,
+				class, conf, lo := p.top()
+				row := map[string]any{"model": name, "regime": reg.name, "host": obs[i].Host, "t": obs[i].T,
 					"ja4": obs[i].F[featJA4], "ja4s": obs[i].F[featJA4S], "port": obs[i].F[featPort], "sni": obs[i].F[featSNI],
 					"pred": class, "p": conf, "q_platt": platt.Map(lo), "q_isotonic": iso.Map(lo), "log_odds": clampLogOdds(lo)}
 				predictions = append(predictions, row)
@@ -95,11 +95,11 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 	if err != nil {
 		return "", err
 	}
-	all, err := Load(r.Dir, opts.StacksCSV, saved.Level)
+	all, err := load(r.Dir, opts.StacksCSV, saved.Level)
 	if err != nil {
 		return "", err
 	}
-	test := Dedup(all, Regimes[len(Regimes)-1].Feats, window)
+	test := dedup(all, regimes[len(regimes)-1].feats, window)
 	fmt.Fprintf(progress, "%d test observations after folding repeats in %s\n", len(test), window)
 	code, err := run.CurrentCode()
 	if err != nil {
@@ -115,7 +115,7 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 		return "", err
 	}
 	var res results
-	for _, reg := range Regimes {
+	for _, reg := range regimes {
 		for _, m := range models {
 			if err := res.add(reg, m, saved.Fit, saved.Calibrate, test, opts); err != nil {
 				return "", err
@@ -131,8 +131,8 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 	return out, res.write(out)
 }
 
-func readSaved(modelDir string) (SavedModel, time.Duration, error) {
-	var saved SavedModel
+func readSaved(modelDir string) (savedModel, time.Duration, error) {
+	var saved savedModel
 	data, err := os.ReadFile(filepath.Join(modelDir, "model.json"))
 	if err != nil {
 		return saved, 0, err
@@ -145,9 +145,9 @@ func readSaved(modelDir string) (SavedModel, time.Duration, error) {
 }
 
 // loadUnlabelled keeps only the first handshake per host, window and feature
-// values, which Dedup would keep anyway: a long site run holds tens of millions
+// values, which dedup would keep anyway: a long site run holds tens of millions
 // of repeats that need not pass through memory.
-func loadUnlabelled(runDir string, window time.Duration) ([]Obs, error) {
+func loadUnlabelled(runDir string, window time.Duration) ([]observation, error) {
 	out, err := sh.Out(runDir, nil, "duckdb", "-json", "-c", `SELECT ts, "id.orig_h" AS host, ja4, coalesce(ja4s, '') AS ja4s,
 		CAST("id.resp_p" AS VARCHAR) AS port, coalesce(server_name, '') AS sni
 		FROM 'derived/ssl.parquet' WHERE ja4 IS NOT NULL
@@ -163,9 +163,9 @@ func loadUnlabelled(runDir string, window time.Duration) ([]Obs, error) {
 	if err := json.Unmarshal([]byte(out), &rows); err != nil {
 		return nil, err
 	}
-	obs := make([]Obs, len(rows))
+	obs := make([]observation, len(rows))
 	for i, r := range rows {
-		obs[i] = Obs{Host: r.Host, T: r.TS, F: [nFeatures]string{r.JA4, r.JA4S, r.Port, r.SNI}}
+		obs[i] = observation{Host: r.Host, T: r.TS, F: [nFeatures]string{r.JA4, r.JA4S, r.Port, r.SNI}}
 	}
 	return obs, nil
 }

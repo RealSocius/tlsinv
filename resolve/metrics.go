@@ -6,65 +6,65 @@ import (
 	"sort"
 )
 
-// Scored is one test observation under one model and calibrator: the
+// scoredObservation is one test observation under one model and calibrator: the
 // confidence q of the top-1 class and whether that class is right, plus what
 // the multiclass Brier score needs.
-type Scored struct {
-	Host     string
-	True     string
-	Pred     string
-	Q        float64
-	Correct  bool
-	ProbTrue float64
-	SumSq    float64
+type scoredObservation struct {
+	host     string
+	label    string
+	pred     string
+	q        float64
+	correct  bool
+	probTrue float64
+	sumSq    float64
 }
 
 // score rescales the model's distribution so the top-1 class carries the
 // calibrated q and the other classes share 1-q in their original
 // proportions; only the top-1 confidence is calibrated.
-func score(o Obs, p Prediction, cal Calibrator) Scored {
-	class, conf, z := p.Top()
+func score(o observation, p prediction, cal calibrator) scoredObservation {
+	class, conf, z := p.top()
 	q := cal.Map(z)
-	others := len(p.Classes) - 1
+	others := len(p.classes) - 1
 	scale := 0.0
 	if conf < 1 {
 		scale = (1 - q) / (1 - conf)
 	}
-	s := Scored{Host: o.Host, True: o.Label, Pred: class, Q: q, Correct: class == o.Label, SumSq: q * q}
-	for i, c := range p.Classes {
+	s := scoredObservation{host: o.Host, label: o.Label, pred: class, q: q, correct: class == o.Label, sumSq: q * q}
+	for i, c := range p.classes {
 		if c == class {
 			continue
 		}
-		pc := math.Exp(p.LogP[i]) * scale
+		pc := math.Exp(p.logP[i]) * scale
 		if conf >= 1 && others > 0 {
 			pc = (1 - q) / float64(others)
 		}
-		s.SumSq += pc * pc
+		s.sumSq += pc * pc
 		if c == o.Label {
-			s.ProbTrue = pc
+			s.probTrue = pc
 		}
 	}
-	if s.Correct {
-		s.ProbTrue = q
+	if s.correct {
+		s.probTrue = q
 	}
 	return s
 }
 
-// Bin is one bin of a reliability diagram.
-type Bin struct {
-	Lower, Upper float64
-	N            int
-	Conf, Acc    float64
+// bin is one bin of a reliability diagram.
+type bin struct {
+	lower, upper float64
+	n            int
+	conf, acc    float64
 }
 
-// EqualWidth bins confidences into m bins of equal width on [0, 1].
-func EqualWidth(s []Scored, m int) []Bin {
-	bins := make([]Bin, m)
+// equalWidth bins confidences into m bins of equal width on [0, 1].
+func equalWidth(s []scoredObservation, m int) []bin {
+	bins := make([]bin, m)
 	for i := range bins {
-		bins[i].Lower, bins[i].Upper = float64(i)/float64(m), float64(i+1)/float64(m)
+		bins[i].lower, bins[i].upper = float64(i)/float64(m), float64(i+1)/float64(m)
 	}
 	for _, x := range s {
-		i := int(x.Q * float64(m))
+		i := int(x.q * float64(m))
 		if i == m {
 			i--
 		}
@@ -73,18 +73,18 @@ func EqualWidth(s []Scored, m int) []Bin {
 	return finish(bins)
 }
 
-// EqualMass bins confidences into m bins of (nearly) equal count; equal
+// equalMass bins confidences into m bins of (nearly) equal count; equal
 // confidences stay in one bin.
-func EqualMass(s []Scored, m int) []Bin {
-	sorted := append([]Scored(nil), s...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Q < sorted[j].Q })
-	var bins []Bin
+func equalMass(s []scoredObservation, m int) []bin {
+	sorted := append([]scoredObservation(nil), s...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].q < sorted[j].q })
+	var bins []bin
 	for i := 0; i < len(sorted); {
 		end := min(len(sorted), i+int(math.Ceil(float64(len(sorted))/float64(m))))
-		for end < len(sorted) && sorted[end].Q == sorted[end-1].Q {
+		for end < len(sorted) && sorted[end].q == sorted[end-1].q {
 			end++
 		}
-		b := Bin{Lower: sorted[i].Q, Upper: sorted[end-1].Q}
+		b := bin{lower: sorted[i].q, upper: sorted[end-1].q}
 		for _, x := range sorted[i:end] {
 			add(&b, x)
 		}
@@ -94,100 +94,100 @@ func EqualMass(s []Scored, m int) []Bin {
 	return finish(bins)
 }
 
-func add(b *Bin, x Scored) {
-	b.N++
-	b.Conf += x.Q
-	if x.Correct {
-		b.Acc++
+func add(b *bin, x scoredObservation) {
+	b.n++
+	b.conf += x.q
+	if x.correct {
+		b.acc++
 	}
 }
 
-func finish(bins []Bin) []Bin {
+func finish(bins []bin) []bin {
 	for i := range bins {
-		if bins[i].N > 0 {
-			bins[i].Conf /= float64(bins[i].N)
-			bins[i].Acc /= float64(bins[i].N)
+		if bins[i].n > 0 {
+			bins[i].conf /= float64(bins[i].n)
+			bins[i].acc /= float64(bins[i].n)
 		}
 	}
 	return bins
 }
 
-// ECE is Σ |B_m|/n · |acc(B_m) − conf(B_m)| (Guo et al. 2017).
-func ECE(bins []Bin) float64 {
+// ece is Σ |B_m|/n · |acc(B_m) − conf(B_m)| (Guo et al. 2017).
+func ece(bins []bin) float64 {
 	n, sum := 0, 0.0
 	for _, b := range bins {
-		n += b.N
-		sum += float64(b.N) * math.Abs(b.Acc-b.Conf)
+		n += b.n
+		sum += float64(b.n) * math.Abs(b.acc-b.conf)
 	}
 	return sum / float64(n)
 }
 
-// Brier is the mean squared error of the top-1 confidence against whether
+// brier is the mean squared error of the top-1 confidence against whether
 // the top-1 class is right.
-func Brier(s []Scored) float64 {
+func brier(s []scoredObservation) float64 {
 	sum := 0.0
 	for _, x := range s {
 		o := 0.0
-		if x.Correct {
+		if x.correct {
 			o = 1
 		}
-		sum += (x.Q - o) * (x.Q - o)
+		sum += (x.q - o) * (x.q - o)
 	}
 	return sum / float64(len(s))
 }
 
-// Murphy decomposes the Brier score over the given bins into reliability,
+// murphy decomposes the Brier score over the given bins into reliability,
 // resolution and uncertainty. With confidences binned, the three do not sum
-// exactly to the Brier score; Within is the remainder, the spread of
+// exactly to the Brier score; within is the remainder, the spread of
 // confidences inside the bins.
-type Murphy struct {
-	Reliability, Resolution, Uncertainty, Within float64
+type murphy struct {
+	reliability, resolution, uncertainty, within float64
 }
 
-func Decompose(s []Scored, bins []Bin) Murphy {
+func decompose(s []scoredObservation, bins []bin) murphy {
 	n := float64(len(s))
-	acc := Accuracy(s)
-	var m Murphy
+	acc := accuracy(s)
+	var m murphy
 	for _, b := range bins {
-		w := float64(b.N) / n
-		m.Reliability += w * (b.Conf - b.Acc) * (b.Conf - b.Acc)
-		m.Resolution += w * (b.Acc - acc) * (b.Acc - acc)
+		w := float64(b.n) / n
+		m.reliability += w * (b.conf - b.acc) * (b.conf - b.acc)
+		m.resolution += w * (b.acc - acc) * (b.acc - acc)
 	}
-	m.Uncertainty = acc * (1 - acc)
-	m.Within = Brier(s) - (m.Reliability - m.Resolution + m.Uncertainty)
+	m.uncertainty = acc * (1 - acc)
+	m.within = brier(s) - (m.reliability - m.resolution + m.uncertainty)
 	return m
 }
 
-// MulticlassBrier is Brier's (1950) score over all classes,
+// multiclassBrier is Brier's (1950) score over all classes,
 // Σ_k (p_k − y_k)², averaged over observations.
-func MulticlassBrier(s []Scored) float64 {
+func multiclassBrier(s []scoredObservation) float64 {
 	sum := 0.0
 	for _, x := range s {
-		sum += x.SumSq - 2*x.ProbTrue + 1
+		sum += x.sumSq - 2*x.probTrue + 1
 	}
 	return sum / float64(len(s))
 }
 
-func Accuracy(s []Scored) float64 {
+func accuracy(s []scoredObservation) float64 {
 	n := 0
 	for _, x := range s {
-		if x.Correct {
+		if x.correct {
 			n++
 		}
 	}
 	return float64(n) / float64(len(s))
 }
 
-// MacroPR averages precision and recall over the true classes of the test
+// macroPR averages precision and recall over the true classes of the test
 // part, so a class is weighted by its existence, not by how often it
 // connects. A class never predicted has precision 0.
-func MacroPR(s []Scored) (precision, recall float64) {
+func macroPR(s []scoredObservation) (precision, recall float64) {
 	tp, predicted, actual := map[string]float64{}, map[string]float64{}, map[string]float64{}
 	for _, x := range s {
-		predicted[x.Pred]++
-		actual[x.True]++
-		if x.Correct {
-			tp[x.True]++
+		predicted[x.pred]++
+		actual[x.label]++
+		if x.correct {
+			tp[x.label]++
 		}
 	}
 	for _, c := range sortedKeys(actual) {
@@ -201,48 +201,48 @@ func MacroPR(s []Scored) (precision, recall float64) {
 	return precision / k, recall / k
 }
 
-// CoveragePoint is the share of observations kept at confidence ≥ τ and the
+// coveragePoint is the share of observations kept at confidence ≥ τ and the
 // accuracy among them.
-type CoveragePoint struct {
-	Tau, Coverage, Accuracy float64
-	Kept                    int
+type coveragePoint struct {
+	tau, coverage, accuracy float64
+	kept                    int
 }
 
-func AccuracyCoverage(s []Scored, taus []float64) []CoveragePoint {
-	var out []CoveragePoint
+func accuracyCoverage(s []scoredObservation, taus []float64) []coveragePoint {
+	var out []coveragePoint
 	for _, t := range taus {
-		p := CoveragePoint{Tau: t}
+		p := coveragePoint{tau: t}
 		right := 0
 		for _, x := range s {
-			if x.Q >= t {
-				p.Kept++
-				if x.Correct {
+			if x.q >= t {
+				p.kept++
+				if x.correct {
 					right++
 				}
 			}
 		}
-		p.Coverage = float64(p.Kept) / float64(len(s))
-		if p.Kept > 0 {
-			p.Accuracy = float64(right) / float64(p.Kept)
+		p.coverage = float64(p.kept) / float64(len(s))
+		if p.kept > 0 {
+			p.accuracy = float64(right) / float64(p.kept)
 		}
 		out = append(out, p)
 	}
 	return out
 }
 
-// Interval is a bootstrap interval of one statistic.
-type Interval struct {
-	Estimate                   float64
-	PercentileLo, PercentileHi float64
-	BCaLo, BCaHi               float64
-	Resamples                  int
+// interval is a bootstrap interval of one statistic.
+type interval struct {
+	estimate                   float64
+	percentileLo, percentileHi float64
+	bcaLo, bcaHi               float64
+	resamples                  int
 }
 
-// Bootstrap resamples whole units (observations, or all observations of a
+// bootstrap resamples whole units (observations, or all observations of a
 // host) with replacement and reports a percentile and a BCa interval for
 // each statistic; statistics computed on the same resample are paired. The
 // seed is fixed, so a run is repeatable.
-func Bootstrap(units [][]int, stat func(idx []int) []float64, resamples int, seed uint64, level float64) []Interval {
+func bootstrap(units [][]int, stat func(idx []int) []float64, resamples int, seed uint64, level float64) []interval {
 	all := flatten(units)
 	est := stat(all)
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
@@ -269,12 +269,12 @@ func Bootstrap(units [][]int, stat func(idx []int) []float64, resamples int, see
 		}
 	}
 	alpha := (1 - level) / 2
-	out := make([]Interval, len(est))
+	out := make([]interval, len(est))
 	for k := range est {
 		sort.Float64s(boot[k])
-		out[k] = Interval{Estimate: est[k], Resamples: resamples,
-			PercentileLo: quantile(boot[k], alpha), PercentileHi: quantile(boot[k], 1-alpha)}
-		out[k].BCaLo, out[k].BCaHi = bca(est[k], boot[k], jack[k], alpha)
+		out[k] = interval{estimate: est[k], resamples: resamples,
+			percentileLo: quantile(boot[k], alpha), percentileHi: quantile(boot[k], 1-alpha)}
+		out[k].bcaLo, out[k].bcaHi = bca(est[k], boot[k], jack[k], alpha)
 	}
 	return out
 }

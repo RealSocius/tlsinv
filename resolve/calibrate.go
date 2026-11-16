@@ -8,22 +8,22 @@ import (
 
 // A calibrator maps the top-1 log-odds to a confidence. It is fitted on the
 // calibration part only.
-type Calibrator interface {
+type calibrator interface {
 	Map(logOdds float64) float64
 }
 
-// Uncalibrated is the model's own top-1 probability.
-type Uncalibrated struct{}
+// uncalibrated is the model's own top-1 probability.
+type uncalibrated struct{}
 
-func (Uncalibrated) Map(z float64) float64 { return sigmoid(z) }
+func (uncalibrated) Map(z float64) float64 { return sigmoid(z) }
 
-// Platt is q = σ(a·z + b) on the log-odds z. The targets are Platt's (1999)
+// plattScaling is q = σ(a·z + b) on the log-odds z. The targets are plattScaling's (1999)
 // smoothed labels (N₊+1)/(N₊+2) and 1/(N₋+2), which keep a and b finite when
 // the calibration part is separable, as it is wherever every prediction of
 // one confidence is right.
-type Platt struct{ A, B float64 }
+type plattScaling struct{ A, B float64 }
 
-func FitPlatt(z []float64, correct []bool) (Platt, error) {
+func fitPlatt(z []float64, correct []bool) (plattScaling, error) {
 	pos, neg := 0.0, 0.0
 	for _, c := range correct {
 		if c {
@@ -76,10 +76,10 @@ func FitPlatt(z []float64, correct []bool) (Platt, error) {
 			}
 		}
 		if step <= 1e-12 || math.Abs(step*da) < 1e-10 && math.Abs(step*db) < 1e-10 || previous-current <= 1e-12*math.Abs(previous) {
-			return Platt{A: a, B: b}, nil
+			return plattScaling{A: a, B: b}, nil
 		}
 	}
-	return Platt{}, fmt.Errorf("platt: no convergence in 200 iterations")
+	return plattScaling{}, fmt.Errorf("platt: no convergence in 200 iterations")
 }
 
 // softplus is ln(1 + e^x) without overflow.
@@ -90,16 +90,16 @@ func softplus(x float64) float64 {
 	return math.Log1p(math.Exp(x))
 }
 
-func (p Platt) Map(z float64) float64 { return sigmoid(p.A*clampLogOdds(z) + p.B) }
+func (p plattScaling) Map(z float64) float64 { return sigmoid(p.A*clampLogOdds(z) + p.B) }
 
-// Isotonic is the monotone step function fitted by pool adjacent violators.
+// isotonic is the monotone step function fitted by pool adjacent violators.
 // Equal log-odds are pooled first, so one input never maps to two outputs.
-type Isotonic struct {
+type isotonic struct {
 	Upper []float64
 	Value []float64
 }
 
-func FitIsotonic(z []float64, correct []bool) Isotonic {
+func fitIsotonic(z []float64, correct []bool) isotonic {
 	idx := make([]int, len(z))
 	for i := range idx {
 		idx[i] = i
@@ -135,7 +135,7 @@ func FitIsotonic(z []float64, correct []bool) Isotonic {
 			pooled = append(pooled[:len(pooled)-2], block{last.upper, prev.sum + last.sum, prev.n + last.n})
 		}
 	}
-	iso := Isotonic{}
+	iso := isotonic{}
 	for _, b := range pooled {
 		iso.Upper = append(iso.Upper, b.upper)
 		iso.Value = append(iso.Value, b.sum/b.n)
@@ -145,7 +145,7 @@ func FitIsotonic(z []float64, correct []bool) Isotonic {
 
 // Map takes the value of the first block whose upper end reaches z, and the
 // last block's value beyond the fitted range.
-func (s Isotonic) Map(z float64) float64 {
+func (s isotonic) Map(z float64) float64 {
 	i := sort.SearchFloat64s(s.Upper, clampLogOdds(z))
 	if i == len(s.Upper) {
 		i--

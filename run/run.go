@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	Checksums = "SHA256SUMS"
+	checksums = "SHA256SUMS"
 	MetaFile  = "meta.json"
 	idLayout  = "20060102T150405Z"
 )
@@ -33,7 +33,7 @@ type Code struct {
 	Dirty  bool   `json:"dirty"`
 }
 
-func Root() string {
+func root() string {
 	if dir := os.Getenv("TLSINV_RUNS"); dir != "" {
 		return dir
 	}
@@ -41,9 +41,9 @@ func Root() string {
 }
 
 func AbsRoot() string {
-	dir, err := filepath.Abs(Root())
+	dir, err := filepath.Abs(root())
 	if err != nil {
-		return Root()
+		return root()
 	}
 	return dir
 }
@@ -51,7 +51,7 @@ func AbsRoot() string {
 func New(profile string) (Run, error) { return newAt(profile, time.Now()) }
 
 func newAt(profile string, start time.Time) (Run, error) {
-	dir, err := filepath.Abs(filepath.Join(Root(), start.UTC().Format(idLayout)+"-"+profile))
+	dir, err := filepath.Abs(filepath.Join(root(), start.UTC().Format(idLayout)+"-"+profile))
 	if err != nil {
 		return Run{}, err
 	}
@@ -80,7 +80,7 @@ func Resolve(arg string) (Run, error) {
 		dir, err := filepath.Abs(arg)
 		return Run{dir}, err
 	}
-	matches, _ := filepath.Glob(filepath.Join(Root(), arg+"*"))
+	matches, _ := filepath.Glob(filepath.Join(root(), arg+"*"))
 	switch len(matches) {
 	case 0:
 		return Run{}, fmt.Errorf("no run matches %q in %s (set TLSINV_RUNS to the runs directory)", arg, AbsRoot())
@@ -93,7 +93,7 @@ func Resolve(arg string) (Run, error) {
 }
 
 func List() ([]Run, error) {
-	matches, err := filepath.Glob(filepath.Join(Root(), "*-*"))
+	matches, err := filepath.Glob(filepath.Join(root(), "*-*"))
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +216,7 @@ func (r Run) Seal(files ...string) error {
 	if err != nil {
 		return err
 	}
-	sums := r.Path(Checksums)
+	sums := r.Path(checksums)
 	if _, err := os.Stat(sums); err == nil {
 		if err := os.Chmod(sums, 0o644); err != nil {
 			return err
@@ -252,7 +252,7 @@ func (r Run) Seal(files ...string) error {
 
 // Verify returns the files whose checksum no longer matches.
 func (r Run) Verify() ([]string, error) {
-	f, err := os.Open(r.Path(Checksums))
+	f, err := os.Open(r.Path(checksums))
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +262,7 @@ func (r Run) Verify() ([]string, error) {
 	for scanner.Scan() {
 		want, file, ok := strings.Cut(scanner.Text(), "  ")
 		if !ok {
-			return nil, fmt.Errorf("malformed line in %s: %q", Checksums, scanner.Text())
+			return nil, fmt.Errorf("malformed line in %s: %q", checksums, scanner.Text())
 		}
 		if got, err := sha256File(r.Path(file)); err != nil || got != want {
 			bad = append(bad, file)
@@ -287,7 +287,7 @@ func (r Run) RequireDerived() error {
 
 func (r Run) sealed() (map[string]bool, error) {
 	sealed := map[string]bool{}
-	data, err := os.ReadFile(r.Path(Checksums))
+	data, err := os.ReadFile(r.Path(checksums))
 	if errors.Is(err, os.ErrNotExist) {
 		return sealed, nil
 	}

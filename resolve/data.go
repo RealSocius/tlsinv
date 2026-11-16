@@ -19,9 +19,9 @@ import (
 	"github.com/RealSocius/tlsinv/internal/sh"
 )
 
-// Obs is one connection: where it came from, when, what the sensor saw and
+// observation is one connection: where it came from, when, what the sensor saw and
 // what the oracle says opened it.
-type Obs struct {
+type observation struct {
 	Host  string            `json:"host"`
 	T     float64           `json:"t"`
 	Label string            `json:"label"`
@@ -38,25 +38,25 @@ const (
 
 var featureNames = [nFeatures]string{"ja4", "ja4s", "port", "sni"}
 
-// Regimes are the feature sets the same model is fitted on: the client
+// regimes are the feature sets the same model is fitted on: the client
 // fingerprint alone, without and with the server name.
-var Regimes = []Regime{
+var regimes = []regime{
 	{"R1", []int{featJA4}},
 	{"R2", []int{featJA4, featJA4S, featPort}},
 	{"R3", []int{featJA4, featJA4S, featPort, featSNI}},
 }
 
-type Regime struct {
-	Name  string
-	Feats []int
+type regime struct {
+	name  string
+	feats []int
 }
 
-// Load reads the labelled handshakes of a run and maps each program to its
+// load reads the labelled handshakes of a run and maps each program to its
 // label at the given level: "program" keeps the process name, "stack" maps
 // it through the stacks file. A stack can depend on the distribution
 // release, as wget's does (OpenSSL on Ubuntu 24.04, GnuTLS on 26.04); the
 // release of each host comes from the run's meta.json.
-func Load(runDir, stacksFile, level string) ([]Obs, error) {
+func load(runDir, stacksFile, level string) ([]observation, error) {
 	out, err := sh.Out(runDir, nil, "duckdb", "-json", "-c", `SELECT s.ts, l.host, s.ja4, coalesce(s.ja4s, '') AS ja4s,
 		CAST(s."id.resp_p" AS VARCHAR) AS port, coalesce(s.server_name, '') AS sni, l.comm
 		FROM 'derived/ssl.parquet' s JOIN 'derived/labelled.parquet' l USING (uid)
@@ -94,7 +94,7 @@ func Load(runDir, stacksFile, level string) ([]Obs, error) {
 	for _, m := range meta.Machines {
 		release[m.Name] = m.Release
 	}
-	obs := make([]Obs, 0, len(rows))
+	obs := make([]observation, 0, len(rows))
 	for _, r := range rows {
 		label := r.Comm
 		if stacks != nil {
@@ -105,7 +105,7 @@ func Load(runDir, stacksFile, level string) ([]Obs, error) {
 				}
 			}
 		}
-		obs = append(obs, Obs{Host: r.Host, T: r.TS, Label: label, F: [nFeatures]string{r.JA4, r.JA4S, r.Port, r.SNI}})
+		obs = append(obs, observation{Host: r.Host, T: r.TS, Label: label, F: [nFeatures]string{r.JA4, r.JA4S, r.Port, r.SNI}})
 	}
 	return obs, nil
 }
@@ -143,13 +143,13 @@ func readStacks(path string) (map[string]string, error) {
 	return stacks, nil
 }
 
-// Dedup folds repeated observations of the same host, label and feature
+// dedup folds repeated observations of the same host, label and feature
 // values within one window of the given length into the first of them. A
 // client that calls the same target every few seconds is one piece of
 // evidence per window, not hundreds.
-func Dedup(obs []Obs, feats []int, window time.Duration) []Obs {
+func dedup(obs []observation, feats []int, window time.Duration) []observation {
 	seen := map[string]bool{}
-	var out []Obs
+	var out []observation
 	for _, o := range obs {
 		key := o.Host + "\x00" + o.Label + "\x00" + strconv.FormatInt(int64(math.Floor(o.T/window.Seconds())), 10)
 		for _, f := range feats {
@@ -168,13 +168,13 @@ func Dedup(obs []Obs, feats []int, window time.Duration) []Obs {
 // whose observations belong to it. Parts must not overlap; nothing is drawn
 // at random.
 type Split struct {
-	Name      string `yaml:"name"`
-	Fit       Part   `yaml:"fit"`
-	Calibrate Part   `yaml:"calibrate"`
-	Test      Part   `yaml:"test"`
+	Name      string    `yaml:"name"`
+	Fit       splitPart `yaml:"fit"`
+	Calibrate splitPart `yaml:"calibrate"`
+	Test      splitPart `yaml:"test"`
 }
 
-type Part struct {
+type splitPart struct {
 	Hosts []string `yaml:"hosts"`
 	From  string   `yaml:"from"`
 	Until string   `yaml:"until"`
@@ -195,7 +195,7 @@ func ReadSplit(path string) (Split, error) {
 	return s, nil
 }
 
-func (p Part) contains(o Obs) (bool, error) {
+func (p splitPart) contains(o observation) (bool, error) {
 	if len(p.Hosts) > 0 && !slices.Contains(p.Hosts, o.Host) {
 		return false, nil
 	}
@@ -218,15 +218,15 @@ func (p Part) contains(o Obs) (bool, error) {
 	return true, nil
 }
 
-// Apply divides observations into the three parts and fails if one
+// apply divides observations into the three parts and fails if one
 // observation would fall into two.
-func (s Split) Apply(obs []Obs) (fit, cal, test []Obs, err error) {
+func (s Split) apply(obs []observation) (fit, cal, test []observation, err error) {
 	for _, o := range obs {
 		var in []string
 		for _, part := range []struct {
 			name string
-			p    Part
-			dst  *[]Obs
+			p    splitPart
+			dst  *[]observation
 		}{{"fit", s.Fit, &fit}, {"calibrate", s.Calibrate, &cal}, {"test", s.Test, &test}} {
 			ok, err := part.p.contains(o)
 			if err != nil {
@@ -243,7 +243,7 @@ func (s Split) Apply(obs []Obs) (fit, cal, test []Obs, err error) {
 	}
 	for _, part := range []struct {
 		name string
-		obs  []Obs
+		obs  []observation
 	}{{"fit", fit}, {"calibrate", cal}, {"test", test}} {
 		if len(part.obs) == 0 {
 			return nil, nil, nil, fmt.Errorf("split %s: the %s part is empty", s.Name, part.name)

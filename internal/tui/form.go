@@ -69,10 +69,8 @@ func (f serverForm) update(m model, msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.form = &f
 			return m, f.focus()
 		case "enter":
-			s, err := f.server()
-			if err == nil {
-				err = m.cfg.AddServer(s)
-			}
+			s := f.server()
+			err := m.cfg.AddServer(s)
 			if err == nil {
 				err = m.cfg.Save()
 			}
@@ -93,14 +91,14 @@ func (f serverForm) update(m model, msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (f serverForm) server() (kit.Server, error) {
+func (f serverForm) server() kit.Server {
 	v := func(i int) string { return strings.TrimSpace(f.fields[i].input.Value()) }
 	return kit.Server{
 		Name:       v(fieldName),
 		Connection: kit.Connection{Type: v(fieldType), Target: v(fieldTarget)},
 		Runs:       expandHome(v(fieldRuns)),
 		Capture:    kit.Capture{Interface: v(fieldInterface), Rotate: v(fieldRotate)},
-	}, nil
+	}
 }
 
 func (f serverForm) view() string {

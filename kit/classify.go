@@ -18,14 +18,14 @@ type Rule struct {
 // Classes in the order they matter, most important first. "new" is not a
 // rule: an edge is new when it first appeared within NewWindow of now, and
 // the server has data from before that, so a first run is not all new.
-var DefaultPriority = []string{ClassNew, "dependency", "unknown-external", "registry", "code-hosting", "os-updates"}
+var defaultPriority = []string{ClassNew, "dependency", "unknown-external", "registry", "code-hosting", "os-updates"}
 
 const (
 	ClassNew  = "new"
 	NewWindow = 24 * time.Hour
 )
 
-var DefaultRules = []Rule{
+var defaultRules = []Rule{
 	{Scope: "internal", Class: "dependency"},
 	{SNI: "*.ubuntu.com", Class: "os-updates"},
 	{SNI: "registry-1.docker.io", Class: "registry"},
@@ -40,7 +40,7 @@ func (c *Config) rules() []Rule {
 	if len(c.Rules) > 0 {
 		return c.Rules
 	}
-	return DefaultRules
+	return defaultRules
 }
 
 // Priority is the configured order of classes, or the default one.
@@ -48,7 +48,7 @@ func (c *Config) Priority() []string {
 	if len(c.Rank) > 0 {
 		return c.Rank
 	}
-	return DefaultPriority
+	return defaultPriority
 }
 
 // Classify names the class of a connection to the destination dst with

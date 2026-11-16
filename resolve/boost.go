@@ -14,9 +14,9 @@ import (
 	"github.com/RealSocius/tlsinv/internal/sh"
 )
 
-// Boost fits scikit-learn's gradient boosting on fit and predicts obs, in
+// boost fits scikit-learn's gradient boosting on fit and predicts obs, in
 // the pinned container. A value not seen in fitting is passed as missing.
-func Boost(fit, obs []Obs, feats []int) ([]Prediction, string, error) {
+func boost(fit, obs []observation, feats []int) ([]prediction, string, error) {
 	if _, err := docker.ImageID(docker.BoostImage); err != nil {
 		if err := docker.Build(docker.BoostImage, io.Discard); err != nil {
 			return nil, "", err
@@ -56,7 +56,7 @@ func Boost(fit, obs []Obs, feats []int) ([]Prediction, string, error) {
 		return nil, "", fmt.Errorf("boost: %d predictions for %d observations", len(rows)-1, len(obs))
 	}
 	classes := rows[0]
-	preds := make([]Prediction, len(obs))
+	preds := make([]prediction, len(obs))
 	for i, r := range rows[1:] {
 		logp := make([]float64, len(classes))
 		for k, v := range r {
@@ -66,13 +66,13 @@ func Boost(fit, obs []Obs, feats []int) ([]Prediction, string, error) {
 			}
 			logp[k] = math.Log(p)
 		}
-		preds[i] = Prediction{Classes: classes, LogP: logp}
+		preds[i] = prediction{classes: classes, logP: logp}
 	}
 	versions, err := os.ReadFile(filepath.Join(work, "versions.txt"))
 	return preds, string(versions), err
 }
 
-func writeRows(path string, obs []Obs, feats []int, label bool) error {
+func writeRows(path string, obs []observation, feats []int, label bool) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err

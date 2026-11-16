@@ -57,11 +57,6 @@ func Exists(container string) bool {
 	return err == nil
 }
 
-func Running(container string) bool {
-	state, err := sh.Line("", "docker", "container", "inspect", "-f", "{{.State.Running}}", container)
-	return err == nil && state == "true"
-}
-
 // Workers is how many pcaps are processed at once: $TLSINV_WORKERS, or all
 // cores. A host that carries other machines, such as a hypervisor, sets a
 // small number so processing does not take their CPU.
