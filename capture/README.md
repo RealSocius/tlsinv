@@ -1,42 +1,74 @@
-# Capture
+# capture
 
-`tlsinv capture start <interface>` runs the sensor container. Two things
-record on the same interface:
+Runs the passive sensor: Zeek reads the interface live on every port, tcpdump
+records TCP/443 pcaps, both rotated together. Commands and flags:
+[root README](../README.md#commands). Paths: [run layout](../run/README.md#layout).
 
-| | What | Where | Sealed |
-|---|---|---|---|
-| Zeek, live, every port | one record per TLS handshake (`ssl`), per cleartext HTTP request with its JA4H (`http`) and per interval of capture loss (`capture_loss`), rotated every `--rotate` | `raw/zeek/<stream>.<UTC open>.log.gz` | yes |
-| tcpdump | TCP/443, full frames, rotated every `--rotate`; all the time, or with `--sample-every 1h --sample-for 5m` only in windows aligned to UTC | `raw/pcap/<UTC start>.pcap` | yes |
-| Zeek's open logs | the same records, seconds old, for the TUI's Live tab | `live/` | no |
+| Input | Output |
+|---|---|
+| interface, or `docker:<network glob>` | `raw/zeek/[<sensor>/]<stream>.<UTC open>.log.gz` (`ssl`, `http`, `capture_loss`), sealed when processed |
+| | `raw/pcap/[<sensor>/]<UTC>.pcap`, full frames, TCP/443, all the time or in sample windows |
+| | `live/[<sensor>/]*.log`: Zeek's open logs, for the Live tab; never sealed |
+| | `raw/zeek/[<sensor>/]sensor.zeek`, sealed at start |
+| Docker networks | `raw/containers.<UTC>.json`, `raw/images.<UTC>.jsonl` at start, every rotation, stop |
+| `--oracle` | `raw/<hostname>.oracle.json`, `live/oracle.err` |
+| | `meta.json` (site run), `RECORDING` |
 
-Without `--into` the sensor opens its own site run; with
-`--into <run> --as <name>` it records into an open shared run, one
-subdirectory per sensor.
+## Modes
 
-| Mode | Interface | Sees |
+| Mode | How | Sees |
 |---|---|---|
-| host | the machine's own NIC | that machine's traffic |
+| host | the machine's NIC | its own traffic |
 | bridge | a hypervisor bridge or mirror port | every host crossing it |
+| Docker network | `docker:<glob>`, records the network's bridge | containers under their own addresses, before NAT |
+| native | `--native`: the host's tcpdump as systemd unit `tlsinv-capture`, no Docker | pcaps only, no records, no live view |
 
-JA4 comes from the ClientHello, so both modes give the same fingerprint.
+- JA4 comes from the ClientHello, so host and bridge mode give the same
+  fingerprint.
+- Sensor container `tlsinv-sensor` (`tlsinv-sensor-<name>` per sensor of a
+  shared run), `--restart unless-stopped`, host network.
+- Without `--into` the sensor opens its own `site` run. `--into <run> --as
+  <name>` records into an open run (see `run open`), in subdirectories
+  `<name>`.
+- Several interfaces, `docker:` specs or `--oracle`: one site run, one sensor
+  per interface, named after the interface or the network.
+- `docker:<glob>` must match exactly one bridge network at start. A
+  transient timer `tlsinv-refresh` runs `capture refresh` every rotation:
+  maps containers again, starts a sensor for a newly matching network
+  (blue/green), stops the sensor of a vanished one.
+- `--oracle` runs `tlsinv oracle` as transient unit `tlsinv-oracle`,
+  restarted on exit.
 
-Why records and pcaps: the records are what was seen, every port, small enough
-for weeks. The pcaps let another implementation recompute the fingerprints
-(`tlsinv verify`), and in the same windows show whether the records missed
-anything. On a busy bridge pcaps of all TCP do not fit on any disk for weeks,
-and a filter for handshake packets only loses ClientHellos split over two
-segments (`docs/beobachtungen.md` B19 in the thesis).
+## Sampling
 
-`raw/zeek/sensor.zeek` is the Zeek policy the sensor ran with, sealed at start.
+`--sample-every 1h --sample-for 5m`: pcaps in one window per interval,
+aligned to UTC, at an offset drawn anew per interval (a fixed phase could
+coincide with hourly jobs). Records always cover everything. The windows
+recorded are the pcap file names.
 
-Failure behaviour:
+Why records and sampled pcaps:
 
-- A crash: Docker restarts the sensor. Zeek's log still open from before is
-  moved into the records as `<stream>.<last write>-unrotated.log.gz`, and
-  tcpdump opens a new file. The gap stays visible in the file names.
-- `tlsinv capture stop` sends SIGTERM, so the last pcap is complete and the
-  open logs become `-unrotated` records. A SIGKILL leaves a partial last
-  packet, which `tlsinv process` handles and reports, and loses the records of
-  the open interval.
-- `--native` runs the host's tcpdump under systemd, without Docker and without
-  Zeek: pcaps only, all the time.
+- Records are what was seen, every port, small enough for weeks.
+- Pcaps let `verify` recompute fingerprints with another implementation and
+  measure what the records missed in the same windows.
+- Full pcaps of a busy bridge do not fit on disk for weeks. A BPF filter for
+  handshake packets only is no alternative: it drops ClientHellos split over
+  two TCP segments.
+
+## Failure behaviour
+
+- Refused at start: a sensor already running; `--rotate` under 1 s;
+  `--sample-for` not shorter than `--sample-every`; `--native` with
+  sampling; `--native` or `--into` with several interfaces; `--into` without
+  `--as` or into a run not open for recording; sensor image missing (`tlsinv
+  build`); no VCS stamp.
+- Crash: Docker (or systemd for native) restarts the sensor. Zeek's open log
+  becomes `<stream>.<last write>-unrotated.log.gz`, tcpdump opens a new
+  file. The gap shows in the file names.
+- `capture stop`: SIGTERM with 30 s grace, so the last pcap is complete and
+  open logs become `-unrotated` records. Runs a sensor opened itself get a
+  final container map and are sealed; a shared run ends with `run seal`.
+- SIGKILL: partial last packet (handled and reported by `process`), records
+  of the open interval lost.
+- A network removed while recording is left out of later container maps,
+  with a warning.

@@ -1,22 +1,40 @@
-# Ingest
+# ingest
 
-`tlsinv process <run>` builds two tables, one row per handshake with `ja4`,
-`ja4s`, `server_name` and the file it came from:
+`tlsinv process <run>` turns `raw/` into tables, one row per handshake.
+Flags: [root README](../README.md#commands). Paths:
+[run layout](../run/README.md#layout).
 
-| Table | From | Use |
-|---|---|---|
-| `derived/ssl.parquet` | the sensor's records (`raw/zeek/**/ssl.*.log.gz`); for a run without records, the pcaps | the handshakes of the run: inventory, labels, integrity |
-| `derived/pcap_ssl.parquet` | Zeek with FoxIO's JA4 plugin over every pcap | `tlsinv verify`, which recomputes it independently |
+| Input | Output |
+|---|---|
+| `raw/zeek/**/ssl.*.log.gz` | `derived/ssl.parquet` |
+| pcaps (`raw/*.pcap`, `raw/pcap/**/*.pcap`) | `derived/ssl/<name>.json`, `<name>.log` → `derived/pcap_ssl.parquet` |
+| no records (older runs) | `derived/ssl.parquet` from the pcaps |
+| `raw/zeek/**/http.*.log.gz` | `derived/http.parquet` |
+| `raw/zeek/**/capture_loss.*.log.gz` | `derived/capture_loss.parquet` |
+| sensor image | `derived/provenance.json` |
 
-Records of `capture_loss` go to `derived/capture_loss.parquet`.
+- Seals every input it processes.
+- Pcaps go through Zeek and FoxIO's JA4 plugin in the `tlsinv-sensor` image
+  (pinned in [`capture/Dockerfile`](../capture/Dockerfile)), `$TLSINV_WORKERS` at a time.
+- `filename` keeps the source next to every row: the record file, or the
+  pcap's `<name>`.
+- An empty JA4 (TLS seen, ClientHello not) becomes NULL.
+- Repeatable: pcaps with `derived/ssl/<name>.json` are skipped; tables are
+  rewritten.
 
-- Zeek and the plugin are pinned in `capture/Dockerfile`; `derived/provenance.json`
-  records the build, and a run is never mixed from two builds.
-- `-C` disables checksum validation: virtual NICs offload checksums, and Zeek
-  would otherwise drop every packet without an error.
-- Each pcap is first read through `tcpdump -r`, which stops cleanly at a
-  partial last packet. The truncation is written to `derived/ssl/<pcap>.log`.
-- While a capture is running, the newest pcap is skipped. A record is
-  complete once it has its `.log.gz` name.
+## Failure behaviour
 
-It is safe to repeat; files already processed are kept.
+- No pcaps and no records: error.
+- Recording run before its first rotation: prints "nothing completed yet",
+  exit 0.
+- Records without any `ssl` stream: error.
+- `derived/` built by another sensor image: error. Delete `derived/` or use
+  `process --rebuild`; one run never mixes two builds.
+- Zeek exits non-zero on a pcap: error with Zeek's message.
+- Partial last packet: each pcap is first copied through `tcpdump -r`, which
+  stops at it; the raw file stays untouched, the truncation is written to
+  `derived/ssl/<name>.log`.
+- Pcap with connections but no TLS handshake: remark in `<name>.log`.
+- Zeek runs with `-C`: virtual NICs offload checksums, and Zeek would
+  otherwise drop every packet without an error.
+- While recording, the newest pcap of each sensor is skipped.
