@@ -25,8 +25,8 @@ type Reader struct {
 	offsets map[string]int64
 }
 
-func NewReader(s *server.Server) *Reader {
-	return &Reader{server: s, offsets: map[string]int64{}}
+func NewReader(s server.Server) *Reader {
+	return &Reader{server: &s, offsets: map[string]int64{}}
 }
 
 // liveLog is one live ssl.log of a recording run, relative to Server.Runs.

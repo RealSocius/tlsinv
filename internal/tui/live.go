@@ -43,8 +43,7 @@ func newLiveView() liveView {
 func (m model) pollLive() tea.Cmd {
 	gen := m.live.gen
 	var readers []*live.Reader
-	for i := range m.cfg.Servers {
-		s := &m.cfg.Servers[i]
+	for _, s := range m.cfg.Servers {
 		r, ok := m.live.readers[s.Name]
 		if !ok {
 			r = live.NewReader(s)

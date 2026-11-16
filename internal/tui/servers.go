@@ -88,6 +88,7 @@ func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 			m.status, m.statusErr = "press d again to remove "+s.Name+" from the config (its runs stay on disk)", false
 			return m, nil
 		}
+		delete(m.live.readers, s.Name)
 		m.cfg.Servers = append(m.cfg.Servers[:m.servers.sel], m.cfg.Servers[m.servers.sel+1:]...)
 		m.servers.sel, m.servers.confirmDel = max(0, m.servers.sel-1), false
 		if err := m.cfg.Save(); err != nil {
