@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	_ "embed"
 	"encoding/csv"
 	"fmt"
 	"math"
@@ -8,15 +9,20 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/RealSocius/tlsinv"
 	"github.com/RealSocius/tlsinv/internal/docker"
 	"github.com/RealSocius/tlsinv/internal/sh"
 )
 
+//go:embed boost/Dockerfile
+var boostDockerfile []byte
+
+//go:embed boost/boost.py
+var boostScript []byte
+
 // boost fits scikit-learn's gradient boosting on fit and predicts obs, in
 // the pinned container. A value not seen in fitting is passed as missing.
 func boost(fit, obs []observation, feats []int) ([]prediction, string, error) {
-	if err := docker.EnsureImage(docker.BoostImage); err != nil {
+	if err := docker.EnsureImage(docker.BoostImage, boostDockerfile); err != nil {
 		return nil, "", err
 	}
 	work, err := os.MkdirTemp("", "tlsinv-boost-")
@@ -24,11 +30,7 @@ func boost(fit, obs []observation, feats []int) ([]prediction, string, error) {
 		return nil, "", err
 	}
 	defer os.RemoveAll(work)
-	script, err := tlsinv.Files.ReadFile("resolve/boost/boost.py")
-	if err != nil {
-		return nil, "", err
-	}
-	if err := os.WriteFile(filepath.Join(work, "boost.py"), script, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(work, "boost.py"), boostScript, 0o644); err != nil {
 		return nil, "", err
 	}
 	if err := writeRows(filepath.Join(work, "fit.csv"), fit, feats, true); err != nil {

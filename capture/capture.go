@@ -6,6 +6,7 @@
 package capture
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
 	"path"
@@ -17,6 +18,9 @@ import (
 	"github.com/RealSocius/tlsinv/internal/sh"
 	"github.com/RealSocius/tlsinv/run"
 )
+
+//go:embed Dockerfile
+var Dockerfile []byte
 
 type Meta struct {
 	ID          string   `json:"id"`

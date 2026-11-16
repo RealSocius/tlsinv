@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/RealSocius/tlsinv"
 	"github.com/RealSocius/tlsinv/internal/sh"
 	"github.com/RealSocius/tlsinv/run"
 )
@@ -22,20 +21,10 @@ const (
 	Sensor      = "tlsinv-sensor"
 )
 
-var dockerfiles = map[string]string{
-	SensorImage: "capture/Dockerfile",
-	VerifyImage: "evaluate/verify/Dockerfile",
-	BoostImage:  "resolve/boost/Dockerfile",
-}
-
-// Build builds an image from the Dockerfile embedded in the binary, so a host
+// Build builds an image from a Dockerfile embedded in the binary, so a host
 // with nothing but the binary can build it. Docker's build log goes to
 // progress: the first sensor build compiles the JA4 plugin and takes minutes.
-func Build(image string, progress io.Writer) error {
-	dockerfile, err := tlsinv.Files.ReadFile(dockerfiles[image])
-	if err != nil {
-		return err
-	}
+func Build(image string, dockerfile []byte, progress io.Writer) error {
 	dir, err := os.MkdirTemp("", "tlsinv-build-")
 	if err != nil {
 		return err
@@ -74,9 +63,9 @@ func Workers() (string, error) {
 }
 
 // EnsureImage builds image unless it exists.
-func EnsureImage(image string) error {
+func EnsureImage(image string, dockerfile []byte) error {
 	if _, err := ImageID(image); err != nil {
-		return Build(image, io.Discard)
+		return Build(image, dockerfile, io.Discard)
 	}
 	return nil
 }

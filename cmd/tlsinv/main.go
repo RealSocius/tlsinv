@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RealSocius/tlsinv/capture"
+	"github.com/RealSocius/tlsinv/evaluate"
 	groundtruth "github.com/RealSocius/tlsinv/ground-truth"
 	"github.com/RealSocius/tlsinv/ingest"
 	"github.com/RealSocius/tlsinv/internal/docker"
@@ -113,12 +114,18 @@ func dispatch(args []string) error {
 }
 
 func buildImages() error {
-	for _, image := range []string{docker.SensorImage, docker.VerifyImage} {
-		fmt.Fprintln(os.Stderr, "building", image)
-		if err := docker.Build(image, os.Stderr); err != nil {
+	for _, b := range []struct {
+		image      string
+		dockerfile []byte
+	}{
+		{docker.SensorImage, capture.Dockerfile},
+		{docker.VerifyImage, evaluate.VerifyDockerfile},
+	} {
+		fmt.Fprintln(os.Stderr, "building", b.image)
+		if err := docker.Build(b.image, b.dockerfile, os.Stderr); err != nil {
 			return err
 		}
-		fmt.Println("built", image)
+		fmt.Println("built", b.image)
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ package evaluate
 
 import (
 	"bytes"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +18,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RealSocius/tlsinv"
 	"github.com/RealSocius/tlsinv/internal/docker"
 	"github.com/RealSocius/tlsinv/internal/duck"
 	"github.com/RealSocius/tlsinv/internal/sh"
 	"github.com/RealSocius/tlsinv/run"
 )
+
+//go:embed *.sql
+var queries embed.FS
+
+//go:embed verify/Dockerfile
+var VerifyDockerfile []byte
 
 const knownReferenceDefect = "reference defect: signature_algorithms_cert"
 
@@ -117,7 +123,7 @@ func verifyPrerequisites(r run.Run) error {
 	if _, err := os.Stat(r.Path(run.PcapSSL)); err != nil {
 		return fmt.Errorf("%s: no processed pcaps yet, nothing to recompute", r.Dir)
 	}
-	return docker.EnsureImage(docker.VerifyImage)
+	return docker.EnsureImage(docker.VerifyImage, VerifyDockerfile)
 }
 
 func unverified(r run.Run, pcaps []string, dir, ext string) []string {
@@ -424,7 +430,7 @@ func windowOwner(ip string, owners []map[string]string, i int) string {
 }
 
 func sql(r run.Run, file string, w io.Writer) error {
-	script, err := tlsinv.Files.ReadFile("evaluate/" + file)
+	script, err := queries.ReadFile(file)
 	if err != nil {
 		return err
 	}
