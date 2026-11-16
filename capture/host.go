@@ -271,10 +271,10 @@ func mapContainers(r run.Run, networks []string) error {
 		return err
 	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
-	if err := os.WriteFile(r.Path("raw", "images."+stamp+".jsonl"), []byte(images), 0o644); err != nil {
+	if err := os.WriteFile(r.Path(run.Raw, "images."+stamp+".jsonl"), []byte(images), 0o644); err != nil {
 		return err
 	}
-	return os.WriteFile(r.Path("raw", "containers."+stamp+".json"), []byte(out), 0o644)
+	return os.WriteFile(r.Path(run.ContainerMap(stamp)), []byte(out), 0o644)
 }
 
 func startOracle(r run.Run) error {
@@ -287,8 +287,8 @@ func startOracle(r run.Run) error {
 		return err
 	}
 	_, err = sh.Out("", nil, "systemd-run", "--unit="+oracleUnit, "--description=tlsinv oracle "+r.Dir,
-		"--property=Restart=always", "--property=StandardOutput=append:"+r.Path("raw", host+".oracle.json"),
-		"--property=StandardError=append:"+r.Path("live", "oracle.err"), self, "oracle")
+		"--property=Restart=always", "--property=StandardOutput=append:"+r.Path(run.OracleFile(host)),
+		"--property=StandardError=append:"+r.Path(run.LiveDir(""), "oracle.err"), self, "oracle")
 	return err
 }
 

@@ -54,7 +54,7 @@ func Process(r run.Run, out io.Writer) error {
 	if err := r.Seal(append(pcaps, records...)...); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(r.Path("derived", "ssl"), 0o755); err != nil {
+	if err := os.MkdirAll(r.Path(run.PcapSSLDir), 0o755); err != nil {
 		return err
 	}
 	if err := checkProvenance(r); err != nil {
@@ -62,7 +62,7 @@ func Process(r run.Run, out io.Writer) error {
 	}
 	var todo []string
 	for _, pcap := range pcaps {
-		if _, err := os.Stat(r.Path("derived", "ssl", run.DerivedName(pcap)+".json")); err != nil {
+		if _, err := os.Stat(r.Path(run.PcapSSLDir, run.DerivedName(pcap)+".json")); err != nil {
 			todo = append(todo, pcap)
 		}
 	}
@@ -76,8 +76,8 @@ func Process(r run.Run, out io.Writer) error {
 		// filename keeps the source pcap next to every record: a lab pcap is
 		// named after its machine, a site pcap after its hour.
 		if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (regexp_extract(filename, '([^/]+)\.json$', 1) AS filename, nullif(ja4, '') AS ja4)
-			FROM read_json_auto('derived/ssl/*.json', filename = true, union_by_name = true))
-			TO 'derived/pcap_ssl.parquet' (FORMAT parquet)`); err != nil {
+			FROM read_json_auto('`+run.PcapSSLDir+`/*.json', filename = true, union_by_name = true))
+			TO '`+run.PcapSSL+`' (FORMAT parquet)`); err != nil {
 			return err
 		}
 	}
@@ -85,7 +85,7 @@ func Process(r run.Run, out io.Writer) error {
 	for _, record := range records {
 		streams[strings.SplitN(filepath.Base(record), ".", 2)[0]]++
 	}
-	handshakes := `SELECT * FROM 'derived/pcap_ssl.parquet'`
+	handshakes := `SELECT * FROM '` + run.PcapSSL + `'`
 	if len(records) > 0 {
 		if streams["ssl"] == 0 {
 			return fmt.Errorf("%s: the records hold no TLS handshake yet", r.Dir)
@@ -93,31 +93,31 @@ func Process(r run.Run, out io.Writer) error {
 		handshakes = recordsOf("ssl")
 	}
 	if streams["capture_loss"] > 0 {
-		if err := duck.Exec(r.Dir, `COPY (`+recordsOf("capture_loss")+`) TO 'derived/capture_loss.parquet' (FORMAT parquet)`); err != nil {
+		if err := duck.Exec(r.Dir, `COPY (`+recordsOf("capture_loss")+`) TO '`+run.CaptureLoss+`' (FORMAT parquet)`); err != nil {
 			return err
 		}
 	}
 	if streams["http"] > 0 {
-		if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4h, '') AS ja4h) FROM (`+recordsOf("http")+`)) TO 'derived/http.parquet' (FORMAT parquet)`); err != nil {
+		if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4h, '') AS ja4h) FROM (`+recordsOf("http")+`)) TO '`+run.Derived+`/http.parquet' (FORMAT parquet)`); err != nil {
 			return err
 		}
 	}
 	// Zeek writes an ssl record without JA4 when it saw the connection's TLS
 	// but not its ClientHello (B30); that is no fingerprint, so it is NULL here
 	// like a connection without TLS, not an empty value counted as one.
-	if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4, '') AS ja4) FROM (`+handshakes+`)) TO 'derived/ssl.parquet' (FORMAT parquet)`); err != nil {
+	if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4, '') AS ja4) FROM (`+handshakes+`)) TO '`+run.SSL+`' (FORMAT parquet)`); err != nil {
 		return err
 	}
-	count, err := duck.Scalar(r.Dir, "SELECT count(*) FROM 'derived/ssl.parquet'")
-	fmt.Fprintf(out, "%s: %s handshakes from %d records, %d pcaps\n", r.Path("derived", "ssl.parquet"), count, len(records), len(pcaps))
+	count, err := duck.Scalar(r.Dir, "SELECT count(*) FROM '"+run.SSL+"'")
+	fmt.Fprintf(out, "%s: %s handshakes from %d records, %d pcaps\n", r.Path(run.SSL), count, len(records), len(pcaps))
 	return err
 }
 
 // recordsOf reads one stream of the sensor's records; filename keeps the
 // record file, such as go-26/ssl.20261105T212500Z, next to every row.
 func recordsOf(stream string) string {
-	return `SELECT * REPLACE (regexp_extract(filename, 'raw/zeek/(.+)\.log\.gz$', 1) AS filename)
-		FROM read_json_auto('raw/zeek/**/` + stream + `.*.log.gz', filename = true, union_by_name = true)`
+	return `SELECT * REPLACE (regexp_extract(filename, '` + run.RecordDir("") + `/(.+)\.log\.gz$', 1) AS filename)
+		FROM read_json_auto('` + run.RecordDir("") + `/**/` + stream + `.*.log.gz', filename = true, union_by_name = true)`
 }
 
 // Every derived file must come from the same Zeek and plugin build, or a JA4
@@ -132,7 +132,7 @@ func checkProvenance(r run.Run) error {
 		return err
 	}
 	current := provenance{Image: image, Versions: strings.Split(strings.TrimSpace(versions), "\n")}
-	path := r.Path("derived", "provenance.json")
+	path := r.Path(run.Provenance)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return run.WriteJSON(path, current)
@@ -145,7 +145,7 @@ func checkProvenance(r run.Run) error {
 		return err
 	}
 	if !reflect.DeepEqual(recorded, current) {
-		return fmt.Errorf("%s/derived was built by another sensor image; delete derived/ to rebuild", r.Dir)
+		return fmt.Errorf("%s/"+run.Derived+" was built by another sensor image; delete "+run.Derived+"/ to rebuild", r.Dir)
 	}
 	return nil
 }
@@ -195,7 +195,7 @@ func zeek(r run.Run, pcaps []string, progress io.Writer) error {
 			} else if sslErr != nil {
 				return sslErr
 			}
-			target := r.Path("derived", "ssl", name+".json")
+			target := r.Path(run.PcapSSLDir, name+".json")
 			if err := os.WriteFile(strings.TrimSuffix(target, ".json")+".log", []byte(strings.Join(remarks, "\n")), 0o644); err != nil {
 				return err
 			}

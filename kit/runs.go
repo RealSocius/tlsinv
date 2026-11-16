@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -48,32 +47,33 @@ type RunInfo struct {
 	Done    map[Step]bool
 }
 
-// stepOutput is the file a step leaves behind; its presence marks the step done.
-var stepOutput = map[Step]string{
-	StepProcess:   "derived/ssl.parquet",
-	StepLabel:     "derived/labelled.parquet",
-	StepVerify:    "derived/ja4_verify.parquet",
-	StepIntegrity: "derived/per_host_day.parquet",
+// stepResults holds, per step, the file it leaves behind, whose presence
+// marks the step done, and the query that summarises what it found.
+var stepResults = map[Step]struct{ output, summary string }{
+	StepProcess: {run.SSL, `SELECT count(*) || ' handshakes' FROM '` + run.SSL + `'`},
+	StepLabel: {run.Labelled, `SELECT (SELECT count(DISTINCT uid) FROM '` + run.Labelled + `') || ' of ' ||
+			(SELECT count(*) FROM '` + run.SSL + `') || ' handshakes labelled'`},
+	StepVerify: {run.JA4Verify, `SELECT string_agg(n || ' ' || verdict, ' · ' ORDER BY n DESC)
+			FROM (SELECT verdict, count(*) AS n FROM '` + run.JA4Verify + `' GROUP BY verdict)`},
+	StepIntegrity: {run.PerHostDay, `SELECT (SELECT count(*) FROM '` + run.PerHostDay + `' WHERE ja4_records = 0) || ' host-days without JA4 · ' ||
+			(SELECT count(*) FROM '` + run.Gaps + `') || ' gaps'`},
 }
 
 func Runs(s *Server) ([]RunInfo, error) {
-	root, err := filepath.Glob(filepath.Join(s.DataDir(), "*-*"))
+	runs, err := run.ListIn(s.DataDir())
 	if err != nil {
 		return nil, err
 	}
-	infos := make([]RunInfo, 0, len(root))
-	for i := len(root) - 1; i >= 0; i-- {
-		if info, err := os.Stat(root[i]); err != nil || !info.IsDir() {
-			continue
-		}
-		r := run.Run{Dir: root[i]}
+	infos := make([]RunInfo, 0, len(runs))
+	for i := len(runs) - 1; i >= 0; i-- {
+		r := runs[i]
 		pcaps, err := pcapCount(s, r)
 		if err != nil {
 			return nil, err
 		}
 		done := map[Step]bool{}
-		for step, file := range stepOutput {
-			_, err := os.Stat(r.Path(file))
+		for step, result := range stepResults {
+			_, err := os.Stat(r.Path(result.output))
 			done[step] = err == nil
 		}
 		var meta struct {
@@ -128,20 +128,11 @@ func RunStep(cfg *Config, s *Server, r run.Run, step Step) (string, error) {
 
 // Summary is one line on what a finished step found, for a status bar.
 func Summary(r run.Run, step Step) (string, error) {
-	queries := map[Step]string{
-		StepProcess: `SELECT count(*) || ' handshakes' FROM 'derived/ssl.parquet'`,
-		StepLabel: `SELECT (SELECT count(DISTINCT uid) FROM 'derived/labelled.parquet') || ' of ' ||
-			(SELECT count(*) FROM 'derived/ssl.parquet') || ' handshakes labelled'`,
-		StepVerify: `SELECT string_agg(n || ' ' || verdict, ' · ' ORDER BY n DESC)
-			FROM (SELECT verdict, count(*) AS n FROM 'derived/ja4_verify.parquet' GROUP BY verdict)`,
-		StepIntegrity: `SELECT (SELECT count(*) FROM 'derived/per_host_day.parquet' WHERE ja4_records = 0) || ' host-days without JA4 · ' ||
-			(SELECT count(*) FROM 'derived/gaps.parquet') || ' gaps'`,
-	}
-	q, ok := queries[step]
+	result, ok := stepResults[step]
 	if !ok {
 		return "", fmt.Errorf("unknown step %q", step)
 	}
-	return duck.Scalar(r.Dir, q)
+	return duck.Scalar(r.Dir, result.summary)
 }
 
 // pcapCount is the run's pcaps, counted on disk for a local server and taken

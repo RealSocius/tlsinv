@@ -6,6 +6,8 @@ import (
 	"io"
 	"path"
 	"strings"
+
+	"github.com/RealSocius/tlsinv/run"
 )
 
 // relay brings a capture host's sealed files to the server that processes
@@ -15,7 +17,7 @@ import (
 // the capture host. Raw data thus stays on company hosts.
 func relay(capture, processing *Server, progress io.Writer) error {
 	fmt.Fprintln(progress, "sealing completed pcaps on", capture.Name)
-	if out, err := capture.conn().run("cd " + shellQuote(capture.Runs) + ` && for d in *-*; do [ -d "$d/raw" ] || continue; ` +
+	if out, err := capture.conn().run("cd " + shellQuote(capture.Runs) + ` && for d in ` + run.DirPattern + `; do [ -d "$d/` + run.Raw + `" ] || continue; ` +
 		capture.sudo(remoteBinary+` run seal-completed "$PWD/$d"`) + ` >/dev/null || exit 1; done; true`); err != nil {
 		return fmt.Errorf("sealing on %s: %w %s", capture.Name, err, out)
 	}
@@ -33,20 +35,20 @@ func relay(capture, processing *Server, progress io.Writer) error {
 		dst := path.Join(processing.Runs, runID)
 		// meta.json and SHA256SUMS change while a run records, the marker
 		// says whether it still does; they are copied every time.
-		for _, f := range []string{"meta.json", "SHA256SUMS"} {
+		for _, f := range []string{run.MetaFile, run.Checksums} {
 			if err := copyBetween(capture, path.Join(capture.Runs, runID, f), processing, path.Join(dst, f)); err != nil {
 				return err
 			}
 		}
-		marker := "sudo -n rm -f " + shellQuote(path.Join(dst, "RECORDING"))
+		marker := "sudo -n rm -f " + shellQuote(path.Join(dst, run.RecordingMarker))
 		if rf.recording {
-			marker = "sudo -n touch " + shellQuote(path.Join(dst, "RECORDING"))
+			marker = "sudo -n touch " + shellQuote(path.Join(dst, run.RecordingMarker))
 		}
 		if _, err := processing.conn().run(marker); err != nil {
 			return err
 		}
 		for _, f := range rf.files {
-			if f == "meta.json" || present[runID+"/"+f] {
+			if f == run.MetaFile || present[runID+"/"+f] {
 				continue
 			}
 			if err := copyBetween(capture, path.Join(capture.Runs, runID, f), processing, path.Join(dst, f)); err != nil {
@@ -54,7 +56,7 @@ func relay(capture, processing *Server, progress io.Writer) error {
 			}
 			copied++
 		}
-		if out, err := processing.conn().run("cd " + shellQuote(dst) + " && sudo -n sha256sum -c --quiet SHA256SUMS"); err != nil {
+		if out, err := processing.conn().run("cd " + shellQuote(dst) + " && sudo -n sha256sum -c --quiet " + run.Checksums); err != nil {
 			return fmt.Errorf("copies of %s on %s do not match their checksums: %w %s", runID, processing.Name, err, out)
 		}
 	}
@@ -70,9 +72,9 @@ type runFiles struct {
 // sealedFiles lists, per run on the capture host, the files its SHA256SUMS
 // covers and whether it is still recording.
 func sealedFiles(s *Server) (map[string]*runFiles, error) {
-	out, err := s.conn().run("cd " + shellQuote(s.Runs) + ` && for d in *-*; do [ -f "$d/SHA256SUMS" ] || continue
-		if [ -f "$d/RECORDING" ]; then echo "RUN $d recording"; else echo "RUN $d done"; fi
-		awk '{print "FILE " $2}' "$d/SHA256SUMS"; done; true`)
+	out, err := s.conn().run("cd " + shellQuote(s.Runs) + ` && for d in ` + run.DirPattern + `; do [ -f "$d/` + run.Checksums + `" ] || continue
+		if [ -f "$d/` + run.RecordingMarker + `" ]; then echo "RUN $d recording"; else echo "RUN $d done"; fi
+		awk '{print "FILE " $2}' "$d/` + run.Checksums + `"; done; true`)
 	if err != nil {
 		return nil, err
 	}

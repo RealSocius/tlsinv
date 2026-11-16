@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RealSocius/tlsinv/internal/duck"
+	"github.com/RealSocius/tlsinv/run"
 )
 
 // Service is, until the resolver exists, one JA4 fingerprint seen from a host.
@@ -131,18 +132,18 @@ func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
 // runs of the server, with the oracle's label where a lab run has one. Empty
 // when nothing is processed yet.
 func handshakeSource(s *Server) (string, error) {
-	ssl, err := filepath.Glob(filepath.Join(s.DataDir(), "*", "derived", "ssl.parquet"))
+	ssl, err := filepath.Glob(filepath.Join(s.DataDir(), "*", run.SSL))
 	if err != nil || len(ssl) == 0 {
 		return "", err
 	}
 	// One connection seen at two capture points of the same run, such as
 	// inside a host and on its bridge, is still one handshake.
-	src := `SELECT regexp_extract(run_path, '([^/]+)/derived/ssl.parquet$', 1) AS run, uid,
+	src := `SELECT regexp_extract(run_path, '([^/]+)/` + run.SSL + `$', 1) AS run, uid,
 			to_timestamp(ts) AS t, "id.orig_h" AS ip, "id.resp_h" AS dst, "id.resp_p" AS port,
 			server_name AS sni, ja4, ja4s, version AS tls, cipher
-		FROM read_parquet('*/derived/ssl.parquet', filename = 'run_path', union_by_name = true)
+		FROM read_parquet('*/` + run.SSL + `', filename = 'run_path', union_by_name = true)
 		QUALIFY row_number() OVER (PARTITION BY run_path, "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p" ORDER BY ts) = 1`
-	labelled, err := filepath.Glob(filepath.Join(s.DataDir(), "*", "derived", "labelled.parquet"))
+	labelled, err := filepath.Glob(filepath.Join(s.DataDir(), "*", run.Labelled))
 	if err != nil {
 		return "", err
 	}
@@ -150,7 +151,7 @@ func handshakeSource(s *Server) (string, error) {
 		return `SELECT *, NULL::VARCHAR AS label FROM (` + src + `)`, nil
 	}
 	return `SELECT h.*, l.comm AS label FROM (` + src + `) h
-		LEFT JOIN (SELECT DISTINCT uid, comm FROM read_parquet('*/derived/labelled.parquet')) l USING (uid)`, nil
+		LEFT JOIN (SELECT DISTINCT uid, comm FROM read_parquet('*/` + run.Labelled + `')) l USING (uid)`, nil
 }
 
 func literal(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
@@ -176,7 +177,7 @@ func hostLess(a, b Host) bool {
 // machineNames maps addresses to the machine names lab runs record in
 // meta.json. A name given in the config still wins.
 func machineNames(s *Server) (map[string]string, error) {
-	metas, err := filepath.Glob(filepath.Join(s.DataDir(), "*", "meta.json"))
+	metas, err := filepath.Glob(filepath.Join(s.DataDir(), "*", run.MetaFile))
 	if err != nil {
 		return nil, err
 	}

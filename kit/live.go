@@ -88,8 +88,8 @@ func (lr *LiveReader) Poll() ([]LiveEvent, error) {
 func (lr *LiveReader) list() ([]liveLog, error) {
 	s := lr.server
 	if s.Connection.Type == "ssh" {
-		out, err := s.conn().run("cd " + shellQuote(s.Runs) + ` && for d in *-*; do [ -f "$d/RECORDING" ] || continue
-			for f in "$d"/live/ssl.log "$d"/live/*/ssl.log; do [ -f "$f" ] && echo "$f $(stat -c %s "$f")"; done; done; true`)
+		out, err := s.conn().run("cd " + shellQuote(s.Runs) + ` && for d in ` + run.DirPattern + `; do [ -f "$d/` + run.RecordingMarker + `" ] || continue
+			for f in "$d"/` + run.LiveDir("") + `/ssl.log "$d"/` + run.LiveDir("*") + `/ssl.log; do [ -f "$f" ] && echo "$f $(stat -c %s "$f")"; done; done; true`)
 		if err != nil {
 			return nil, err
 		}
@@ -108,7 +108,7 @@ func (lr *LiveReader) list() ([]liveLog, error) {
 		return logs, nil
 	}
 	var logs []liveLog
-	for _, pattern := range []string{"*/live/ssl.log", "*/live/*/ssl.log"} {
+	for _, pattern := range []string{"*/" + run.LiveDir("") + "/ssl.log", "*/" + run.LiveDir("*") + "/ssl.log"} {
 		matches, err := filepath.Glob(filepath.Join(s.Runs, pattern))
 		if err != nil {
 			return nil, err

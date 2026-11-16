@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
@@ -20,10 +21,50 @@ import (
 )
 
 const (
-	checksums = "SHA256SUMS"
-	MetaFile  = "meta.json"
-	idLayout  = "20060102T150405Z"
+	Checksums  = "SHA256SUMS"
+	MetaFile   = "meta.json"
+	Raw        = "raw"
+	Derived    = "derived"
+	DirPattern = "*-*"
+	idLayout   = "20060102T150405Z"
 )
+
+// Tables and files derived from a run, relative to its directory.
+const (
+	PcapSSLDir  = Derived + "/ssl"
+	PcapSSL     = Derived + "/pcap_ssl.parquet"
+	SSL         = Derived + "/ssl.parquet"
+	CaptureLoss = Derived + "/capture_loss.parquet"
+	Provenance  = Derived + "/provenance.json"
+	Labelled    = Derived + "/labelled.parquet"
+	JA4Verify   = Derived + "/ja4_verify.parquet"
+	Coverage    = Derived + "/coverage.parquet"
+	PerHostDay  = Derived + "/per_host_day.parquet"
+	Gaps        = Derived + "/gaps.parquet"
+)
+
+const (
+	pcapDir   = Raw + "/pcap"
+	recordDir = Raw + "/zeek"
+	liveDir   = "live"
+)
+
+// PcapDir, RecordDir and LiveDir are where a sensor writes, relative to the
+// run: directly in them for a site run, in a subdirectory named after the
+// sensor when several record into one run.
+func PcapDir(sensor string) string   { return path.Join(pcapDir, sensor) }
+func RecordDir(sensor string) string { return path.Join(recordDir, sensor) }
+func LiveDir(sensor string) string   { return path.Join(liveDir, sensor) }
+
+func OracleFile(host string) string { return path.Join(Raw, host+".oracle.json") }
+
+func ContainerMap(stamp string) string { return path.Join(Raw, containerMapPrefix+stamp+".json") }
+
+func ContainerMapStamp(file string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(filepath.Base(file), containerMapPrefix), ".json")
+}
+
+const containerMapPrefix = "containers."
 
 type Run struct{ Dir string }
 
@@ -58,7 +99,7 @@ func newAt(profile string, start time.Time) (Run, error) {
 	if _, err := os.Stat(dir); err == nil {
 		return Run{}, fmt.Errorf("%s exists already", dir)
 	}
-	return Run{dir}, os.MkdirAll(filepath.Join(dir, "raw"), 0o755)
+	return Run{dir}, os.MkdirAll(filepath.Join(dir, Raw), 0o755)
 }
 
 // Resolve accepts a run directory, a unique prefix of a run id, or "latest".
@@ -92,8 +133,11 @@ func Resolve(arg string) (Run, error) {
 	}
 }
 
-func List() ([]Run, error) {
-	matches, err := filepath.Glob(filepath.Join(root(), "*-*"))
+func List() ([]Run, error) { return ListIn(root()) }
+
+// ListIn lists the runs in dir, oldest first.
+func ListIn(dir string) ([]Run, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, DirPattern))
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +160,7 @@ func (r Run) Path(elem ...string) string {
 
 // Pcaps lists raw captures relative to the run directory, oldest first.
 func (r Run) Pcaps() ([]string, error) {
-	return r.files("raw/*.pcap", "raw/pcap/*.pcap", "raw/pcap/*/*.pcap")
+	return r.files(Raw+"/*.pcap", pcapDir+"/*.pcap", pcapDir+"/*/*.pcap")
 }
 
 // Open starts a run that sensors record into and Seal closes. meta is the
@@ -149,7 +193,7 @@ func Open(profile, metaPath string) (Run, error) {
 // SealAll seals meta.json and everything under raw/ and ends recording.
 func (r Run) SealAll() error {
 	files := []string{MetaFile}
-	err := filepath.WalkDir(r.Path("raw"), func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(r.Path(Raw), func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -168,12 +212,12 @@ func (r Run) SealAll() error {
 
 // While a run is recording, the newest pcap of each sensor is still being
 // written and must not be processed or sealed.
-const recordingMarker = "RECORDING"
+const RecordingMarker = "RECORDING"
 
-func (r Run) MarkRecording() error { return os.WriteFile(r.Path(recordingMarker), nil, 0o644) }
+func (r Run) MarkRecording() error { return os.WriteFile(r.Path(RecordingMarker), nil, 0o644) }
 
 func (r Run) EndRecording() error {
-	err := os.Remove(r.Path(recordingMarker))
+	err := os.Remove(r.Path(RecordingMarker))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -181,7 +225,7 @@ func (r Run) EndRecording() error {
 }
 
 func (r Run) Recording() bool {
-	_, err := os.Stat(r.Path(recordingMarker))
+	_, err := os.Stat(r.Path(RecordingMarker))
 	return err == nil
 }
 
@@ -189,7 +233,7 @@ func (r Run) Recording() bool {
 // raw/pcap/<hour>.pcap is <hour>, raw/pcap/<sensor>/<hour>.pcap is
 // <sensor>_<hour>.
 func DerivedName(pcap string) string {
-	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(pcap, "raw/"), "pcap/"), ".pcap")
+	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(pcap, Raw+"/"), "pcap/"), ".pcap")
 	return strings.ReplaceAll(name, "/", "_")
 }
 
@@ -220,7 +264,7 @@ func (r Run) Seal(files ...string) error {
 	if err != nil {
 		return err
 	}
-	sums := r.Path(checksums)
+	sums := r.Path(Checksums)
 	if _, err := os.Stat(sums); err == nil {
 		if err := os.Chmod(sums, 0o644); err != nil {
 			return err
@@ -256,7 +300,7 @@ func (r Run) Seal(files ...string) error {
 
 // Verify returns the files whose checksum no longer matches.
 func (r Run) Verify() ([]string, error) {
-	f, err := os.Open(r.Path(checksums))
+	f, err := os.Open(r.Path(Checksums))
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +310,7 @@ func (r Run) Verify() ([]string, error) {
 	for scanner.Scan() {
 		want, file, ok := strings.Cut(scanner.Text(), "  ")
 		if !ok {
-			return nil, fmt.Errorf("malformed line in %s: %q", checksums, scanner.Text())
+			return nil, fmt.Errorf("malformed line in %s: %q", Checksums, scanner.Text())
 		}
 		if got, err := sha256File(r.Path(file)); err != nil || got != want {
 			bad = append(bad, file)
@@ -278,20 +322,20 @@ func (r Run) Verify() ([]string, error) {
 // SetDerivedAside renames derived/ to derived.replaced-<UTC>/, so a rebuild
 // starts empty and the tables it replaces stay available for comparison.
 func (r Run) SetDerivedAside() (string, error) {
-	kept := r.Path("derived.replaced-" + time.Now().UTC().Format(idLayout))
-	return kept, os.Rename(r.Path("derived"), kept)
+	kept := r.Path(Derived + ".replaced-" + time.Now().UTC().Format(idLayout))
+	return kept, os.Rename(r.Path(Derived), kept)
 }
 
 func (r Run) RequireDerived() error {
-	if _, err := os.Stat(r.Path("derived", "ssl.parquet")); err != nil {
-		return fmt.Errorf("%s: no derived/ssl.parquet, run 'tlsinv process' first", r.Dir)
+	if _, err := os.Stat(r.Path(SSL)); err != nil {
+		return fmt.Errorf("%s: no "+SSL+", run 'tlsinv process' first", r.Dir)
 	}
 	return nil
 }
 
 func (r Run) sealed() (map[string]bool, error) {
 	sealed := map[string]bool{}
-	data, err := os.ReadFile(r.Path(checksums))
+	data, err := os.ReadFile(r.Path(Checksums))
 	if errors.Is(err, os.ErrNotExist) {
 		return sealed, nil
 	}
@@ -381,7 +425,7 @@ func (r Run) SealCompleted() (int, error) {
 // Records lists the sensor's rotated Zeek logs. Each is complete once it has
 // its .log.gz name, so there is nothing to wait for.
 func (r Run) Records() ([]string, error) {
-	return r.files("raw/zeek/*.log.gz", "raw/zeek/*/*.log.gz")
+	return r.files(recordDir+"/*.log.gz", recordDir+"/*/*.log.gz")
 }
 
 // files lists the regular files matching the patterns, relative to the run.

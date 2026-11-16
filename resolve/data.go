@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/RealSocius/tlsinv/internal/duck"
+	"github.com/RealSocius/tlsinv/run"
 	"gopkg.in/yaml.v3"
 )
 
@@ -63,7 +64,7 @@ func load(runDir, stacksFile, level string) ([]observation, error) {
 	}
 	if err := duck.JSON(runDir, `SELECT s.ts, l.host, s.ja4, coalesce(s.ja4s, '') AS ja4s,
 		CAST(s."id.resp_p" AS VARCHAR) AS port, coalesce(s.server_name, '') AS sni, l.comm
-		FROM 'derived/ssl.parquet' s JOIN 'derived/labelled.parquet' l USING (uid)
+		FROM '`+run.SSL+`' s JOIN '`+run.Labelled+`' l USING (uid)
 		WHERE s.ja4 IS NOT NULL ORDER BY s.ts, s.uid`, &rows); err != nil {
 		return nil, fmt.Errorf("%s: %w (run 'tlsinv process' and 'tlsinv label' first)", runDir, err)
 	}
@@ -81,7 +82,7 @@ func load(runDir, stacksFile, level string) ([]observation, error) {
 	var meta struct {
 		Machines []struct{ Name, Release string }
 	}
-	if data, err := os.ReadFile(runDir + "/meta.json"); err == nil {
+	if data, err := os.ReadFile(runDir + "/" + run.MetaFile); err == nil {
 		if err := json.Unmarshal(data, &meta); err != nil {
 			return nil, err
 		}

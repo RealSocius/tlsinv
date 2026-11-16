@@ -45,7 +45,7 @@ func Label(r run.Run, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	oracles, err := filepath.Glob(r.Path("raw", "*.oracle.json"))
+	oracles, err := filepath.Glob(r.Path(run.OracleFile("*")))
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,7 @@ func Label(r run.Run, out io.Writer) error {
 		if r.Recording() {
 			return errors.New("the run is still recording: the oracle's records are collected when it stops (lab.sh stop); label after that")
 		}
-		return errors.New("this run has no oracle records (raw/*.oracle.json), so there is nothing to label from")
+		return errors.New("this run has no oracle records (" + run.OracleFile("*") + "), so there is nothing to label from")
 	}
 	var lines []string
 	for _, m := range machines {
@@ -63,7 +63,7 @@ func Label(r run.Run, out io.Writer) error {
 		}
 		lines = append(lines, string(line))
 	}
-	if err := os.WriteFile(r.Path("derived", "machines.json"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(r.Path(run.Derived, "machines.json"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
 	return sql(r, "label.sql", out)
@@ -78,13 +78,13 @@ func Verify(r run.Run, out io.Writer) error {
 	if err := r.RequireDerived(); err != nil {
 		return err
 	}
-	if _, err := os.Stat(r.Path("derived", "pcap_ssl.parquet")); err != nil {
+	if _, err := os.Stat(r.Path(run.PcapSSL)); err != nil {
 		return fmt.Errorf("%s: no processed pcaps yet, nothing to recompute", r.Dir)
 	}
 	if err := docker.EnsureImage(docker.VerifyImage); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(r.Path("derived", "reference"), 0o755); err != nil {
+	if err := os.MkdirAll(r.Path(run.Derived, "reference"), 0o755); err != nil {
 		return err
 	}
 	pcaps, err := r.Pcaps()
@@ -94,10 +94,10 @@ func Verify(r run.Run, out io.Writer) error {
 	var todo []string
 	for _, pcap := range pcaps {
 		name := run.DerivedName(pcap)
-		if _, err := os.Stat(r.Path("derived", "ssl", name+".json")); err != nil {
+		if _, err := os.Stat(r.Path(run.PcapSSLDir, name+".json")); err != nil {
 			continue
 		}
-		if _, err := os.Stat(r.Path("derived", "reference", name+".json")); err != nil {
+		if _, err := os.Stat(r.Path(run.Derived, "reference", name+".json")); err != nil {
 			todo = append(todo, pcap)
 		}
 	}
@@ -107,14 +107,14 @@ func Verify(r run.Run, out io.Writer) error {
 			return err
 		}
 	}
-	if err := os.MkdirAll(r.Path("derived", "tshark"), 0o755); err != nil {
+	if err := os.MkdirAll(r.Path(run.Derived, "tshark"), 0o755); err != nil {
 		return err
 	}
 	var dissect []string
 	for _, pcap := range pcaps {
 		name := run.DerivedName(pcap)
-		_, zeek := os.Stat(r.Path("derived", "ssl", name+".json"))
-		if _, err := os.Stat(r.Path("derived", "tshark", name+".csv")); err != nil && zeek == nil {
+		_, zeek := os.Stat(r.Path(run.PcapSSLDir, name+".json"))
+		if _, err := os.Stat(r.Path(run.Derived, "tshark", name+".csv")); err != nil && zeek == nil {
 			dissect = append(dissect, pcap)
 		}
 	}
@@ -130,13 +130,13 @@ func Verify(r run.Run, out io.Writer) error {
 	if err := sql(r, "tshark.sql", out); err != nil {
 		return err
 	}
-	bad, err := count(r, fmt.Sprintf("SELECT count(*) FROM 'derived/ja4_verify.parquet' WHERE verdict NOT IN ('match', '%s')", knownReferenceDefect))
+	bad, err := count(r, fmt.Sprintf("SELECT count(*) FROM '"+run.JA4Verify+"' WHERE verdict NOT IN ('match', '%s')", knownReferenceDefect))
 	if err != nil {
 		return err
 	}
 	var failures []string
 	if bad > 0 {
-		failures = append(failures, fmt.Sprintf("%d handshakes disagree with the reference, see derived/ja4_verify.parquet", bad))
+		failures = append(failures, fmt.Sprintf("%d handshakes disagree with the reference, see "+run.JA4Verify, bad))
 	}
 	records, err := r.Records()
 	if err != nil {
@@ -146,12 +146,12 @@ func Verify(r run.Run, out io.Writer) error {
 		if err := sql(r, "coverage.sql", out); err != nil {
 			return err
 		}
-		mismatched, err := count(r, "SELECT count(*) FROM 'derived/coverage.parquet' WHERE verdict = 'mismatch'")
+		mismatched, err := count(r, "SELECT count(*) FROM '"+run.Coverage+"' WHERE verdict = 'mismatch'")
 		if err != nil {
 			return err
 		}
 		if mismatched > 0 {
-			failures = append(failures, fmt.Sprintf("%d handshakes have another JA4 in the records than in the pcap, see derived/coverage.parquet", mismatched))
+			failures = append(failures, fmt.Sprintf("%d handshakes have another JA4 in the records than in the pcap, see "+run.Coverage, mismatched))
 		}
 	}
 	if len(failures) > 0 {
@@ -178,7 +178,7 @@ func Check(r run.Run, expected []string, out io.Writer) error {
 	if len(expected) == 0 {
 		machines, err := labMachines(r)
 		if err != nil {
-			return fmt.Errorf("no expected hosts given and none in meta.json: %w", err)
+			return fmt.Errorf("no expected hosts given and none in "+run.MetaFile+": %w", err)
 		}
 		for _, m := range machines {
 			expected = append(expected, m.IP)
@@ -188,13 +188,13 @@ func Check(r run.Run, expected []string, out io.Writer) error {
 	for _, ip := range expected {
 		lines = append(lines, fmt.Sprintf(`{"ip": %q}`, ip))
 	}
-	if err := os.WriteFile(r.Path("derived", "expected.json"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(r.Path(run.Derived, "expected.json"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
 	if err := sql(r, "integrity.sql", out); err != nil {
 		return err
 	}
-	failures, err := count(r, "SELECT (SELECT count(*) FROM 'derived/per_host_day.parquet' WHERE ja4_records = 0) + (SELECT count(*) FROM 'derived/gaps.parquet')")
+	failures, err := count(r, "SELECT (SELECT count(*) FROM '"+run.PerHostDay+"' WHERE ja4_records = 0) + (SELECT count(*) FROM '"+run.Gaps+"')")
 	if err != nil {
 		return err
 	}
@@ -224,7 +224,7 @@ func references(r run.Run, pcaps []string) error {
 			if err != nil {
 				return err
 			}
-			if err := reference(string(output), name, r.Path("derived", "reference", name+".json")); err != nil {
+			if err := reference(string(output), name, r.Path(run.Derived, "reference", name+".json")); err != nil {
 				return err
 			}
 		}
@@ -249,7 +249,7 @@ func dissector(r run.Run, pcaps []string) error {
 			if err != nil {
 				return fmt.Errorf("%s: tshark did not run: %w", pcap, err)
 			}
-			if err := os.WriteFile(r.Path("derived", "tshark", name+".csv"), data, 0o644); err != nil {
+			if err := os.WriteFile(r.Path(run.Derived, "tshark", name+".csv"), data, 0o644); err != nil {
 				return err
 			}
 		}
@@ -315,20 +315,19 @@ func labMachines(r run.Run) ([]machine, error) {
 // they show it with different containers (a redeploy in between), that
 // window is left unlabelled.
 func containerMachines(r run.Run) ([]machine, error) {
-	maps, err := filepath.Glob(r.Path("raw", "containers.*.json"))
+	maps, err := filepath.Glob(r.Path(run.ContainerMap("*")))
 	if err != nil {
 		return nil, err
 	}
 	if len(maps) == 0 {
-		return nil, errors.New("meta.json lists no machines and the run has no container maps: there are no host addresses to label by")
+		return nil, errors.New(run.MetaFile + " lists no machines and the run has no container maps: there are no host addresses to label by")
 	}
 	sort.Strings(maps)
 	times := make([]float64, len(maps))
 	owners := make([]map[string]string, len(maps))
 	ips := map[string]bool{}
 	for i, path := range maps {
-		stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "containers."), ".json")
-		t, err := time.Parse("20060102T150405Z", stamp)
+		t, err := time.Parse("20060102T150405Z", run.ContainerMapStamp(path))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}

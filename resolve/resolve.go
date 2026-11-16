@@ -66,7 +66,7 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 	if opts.Unit != "observation" {
 		name += "-by-" + opts.Unit
 	}
-	out := r.Path("derived", "resolve", name)
+	out := r.Path(run.Derived, "resolve", name)
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}

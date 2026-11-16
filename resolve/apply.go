@@ -45,7 +45,7 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 	}
 	obs = dedup(obs, regimes[len(regimes)-1].feats, window)
 	fmt.Fprintf(progress, "%d observations after folding repeats in %s\n", len(obs), window)
-	out := r.Path("derived", "resolve", "apply-"+saved.Run+"-"+filepath.Base(modelDir))
+	out := r.Path(run.Derived, "resolve", "apply-"+saved.Run+"-"+filepath.Base(modelDir))
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}
@@ -110,7 +110,7 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 	if opts.Unit != "observation" {
 		name += "-by-" + opts.Unit
 	}
-	out := r.Path("derived", "resolve", name)
+	out := r.Path(run.Derived, "resolve", name)
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}
@@ -154,7 +154,7 @@ func loadUnlabelled(runDir string, window time.Duration) ([]observation, error) 
 	}
 	if err := duck.JSON(runDir, `SELECT ts, "id.orig_h" AS host, ja4, coalesce(ja4s, '') AS ja4s,
 		CAST("id.resp_p" AS VARCHAR) AS port, coalesce(server_name, '') AS sni
-		FROM 'derived/ssl.parquet' WHERE ja4 IS NOT NULL
+		FROM '`+run.SSL+`' WHERE ja4 IS NOT NULL
 		QUALIFY row_number() OVER (PARTITION BY "id.orig_h", floor(ts / `+strconv.FormatFloat(window.Seconds(), 'f', -1, 64)+`), ja4, ja4s, "id.resp_p", server_name ORDER BY ts, uid) = 1
 		ORDER BY ts, uid`, &rows); err != nil {
 		return nil, fmt.Errorf("%s: %w (run 'tlsinv process' first)", runDir, err)

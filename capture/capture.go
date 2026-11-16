@@ -116,7 +116,7 @@ func Start(iface string, opts Options) (run.Run, error) {
 
 	var r run.Run
 	var err error
-	pcapDir, liveDir, recordDir, owns := []string{"raw", "pcap"}, []string{"live"}, []string{"raw", "zeek"}, opts.Into == "" || opts.ownsRun
+	sensor, owns := "", opts.Into == "" || opts.ownsRun
 	if opts.Into == "" {
 		if r, err = newSiteRun(meta); err != nil {
 			return r, err
@@ -131,19 +131,20 @@ func Start(iface string, opts Options) (run.Run, error) {
 		if !r.Recording() {
 			return r, fmt.Errorf("%s is not open for recording", r.Dir)
 		}
-		pcapDir, liveDir, recordDir = append(pcapDir, opts.As), append(liveDir, opts.As), append(recordDir, opts.As)
+		sensor = opts.As
 	}
-	for _, dir := range [][]string{pcapDir, liveDir, recordDir} {
-		if err := os.MkdirAll(r.Path(dir...), 0o755); err != nil {
+	pcapDir, liveDir, recordDir := run.PcapDir(sensor), run.LiveDir(sensor), run.RecordDir(sensor)
+	for _, dir := range []string{pcapDir, liveDir, recordDir} {
+		if err := os.MkdirAll(r.Path(dir), 0o755); err != nil {
 			return r, err
 		}
 	}
 	if opts.Native {
-		return r, startNative(r, r.Path(pcapDir...), iface, opts.Rotate, owns)
+		return r, startNative(r, r.Path(pcapDir), iface, opts.Rotate, owns)
 	}
 
-	policy := path.Join(append(recordDir, "sensor.zeek")...)
-	if err := os.WriteFile(r.Path(policy), []byte(zeekPolicy("/run/"+path.Join(recordDir...), opts.Rotate)), 0o644); err != nil {
+	policy := path.Join(recordDir, "sensor.zeek")
+	if err := os.WriteFile(r.Path(policy), []byte(zeekPolicy("/run/"+recordDir, opts.Rotate)), 0o644); err != nil {
 		return r, err
 	}
 	if err := r.Seal(policy); err != nil {
@@ -157,7 +158,7 @@ func Start(iface string, opts Options) (run.Run, error) {
 		"--label", labelRun+"="+r.Dir, "--label", labelOwns+"="+strconv.FormatBool(owns), "--label", labelNetwork+"="+network,
 		"--network", "host", "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN", "-e", "TZ=UTC",
 		"-v", r.Dir+":/run", docker.SensorImage, "bash", "-c",
-		sensorScript(iface, "/run/"+path.Join(liveDir...), "/run/"+path.Join(recordDir...), "/run/"+path.Join(pcapDir...), "/run/"+policy, opts))
+		sensorScript(iface, "/run/"+liveDir, "/run/"+recordDir, "/run/"+pcapDir, "/run/"+policy, opts))
 	return r, err
 }
 

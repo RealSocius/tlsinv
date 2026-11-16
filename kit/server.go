@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/RealSocius/tlsinv/run"
 )
 
 // On an ssh server tlsinv lives at one fixed place, with the DuckDB CLI it
@@ -279,9 +281,9 @@ func (c *Config) processor(s *Server) (*Server, error) {
 
 // cached is what a sync copies from each run: enough to evaluate and show
 // it, nothing raw.
-var cached = []string{"meta.json", "RECORDING", "derived/ssl.parquet", "derived/labelled.parquet",
-	"derived/ja4_verify.parquet", "derived/coverage.parquet", "derived/capture_loss.parquet",
-	"derived/per_host_day.parquet", "derived/gaps.parquet", "derived/provenance.json"}
+var cached = []string{run.MetaFile, run.RecordingMarker, run.SSL, run.Labelled,
+	run.JA4Verify, run.Coverage, run.CaptureLoss,
+	run.PerHostDay, run.Gaps, run.Provenance}
 
 // Sync processes new pcaps and copies each run's meta.json and derived
 // tables into the local cache. A capture host with a processing server first
@@ -308,8 +310,8 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 	fmt.Fprintln(progress, "processing on", s.Name)
 	// A run without pcaps or records (an aborted start) has nothing to process; any
 	// other failure is reported, not swallowed.
-	if out, err := c.run("cd " + shellQuote(s.Runs) + ` && failed=0; for d in *-*/; do
-			[ -n "$(find "$d/raw" \( -name '*.pcap' -o -name '*.log.gz' \) 2>/dev/null | head -1)" ] || continue
+	if out, err := c.run("cd " + shellQuote(s.Runs) + ` && failed=0; for d in ` + run.DirPattern + `/; do
+			[ -n "$(find "$d/` + run.Raw + `" \( -name '*.pcap' -o -name '*.log.gz' \) 2>/dev/null | head -1)" ] || continue
 			` + s.sudo(remoteBinary+` process "$PWD/$d"`) + ` >/dev/null 2>/tmp/tlsinv-process.err || { failed=1; echo "${d%/}: $(tail -1 /tmp/tlsinv-process.err)"; }
 		done; exit $failed`); err != nil {
 		return fmt.Errorf("processing on %s failed: %s", s.Name, strings.TrimSpace(out))
@@ -318,7 +320,7 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 		return err
 	}
 	// A run that stopped recording on the server must stop here too.
-	markers, err := filepath.Glob(filepath.Join(dir, "*", "RECORDING"))
+	markers, err := filepath.Glob(filepath.Join(dir, "*", run.RecordingMarker))
 	if err != nil {
 		return err
 	}
@@ -379,7 +381,7 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 	if err != nil {
 		return err
 	}
-	counts, err := c.run("cd " + shellQuote(s.Runs) + " && for d in *-*/; do echo \"${d%/} $(find \"$d/raw\" -name '*.pcap' 2>/dev/null | wc -l)\"; done")
+	counts, err := c.run("cd " + shellQuote(s.Runs) + " && for d in " + run.DirPattern + "/; do echo \"${d%/} $(find \"$d/" + run.Raw + "\" -name '*.pcap' 2>/dev/null | wc -l)\"; done")
 	if err != nil {
 		return err
 	}
