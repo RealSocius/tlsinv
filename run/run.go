@@ -112,6 +112,9 @@ func newAt(profile string, start time.Time) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
+	if err := checkName(dir); err != nil {
+		return Run{}, err
+	}
 	if _, err := os.Stat(dir); err == nil {
 		return Run{}, fmt.Errorf("%s exists already", dir)
 	}
@@ -134,19 +137,32 @@ func Resolve(arg string) (Run, error) {
 		return runs[len(runs)-1], nil
 	}
 	if info, err := os.Stat(arg); err == nil && info.IsDir() {
-		dir, err := filepath.Abs(arg)
-		return Run{dir}, err
+		return fromDir(arg)
 	}
 	matches, _ := filepath.Glob(filepath.Join(root(), arg+"*"))
 	switch len(matches) {
 	case 0:
 		return Run{}, fmt.Errorf("no run matches %q in %s (set TLSINV_RUNS to the runs directory)", arg, AbsRoot())
 	case 1:
-		dir, err := filepath.Abs(matches[0])
-		return Run{dir}, err
+		return fromDir(matches[0])
 	default:
 		return Run{}, fmt.Errorf("%q matches several runs: %s", arg, strings.Join(matches, ", "))
 	}
+}
+
+func fromDir(path string) (Run, error) {
+	dir, err := filepath.Abs(path)
+	if err != nil {
+		return Run{}, err
+	}
+	return Run{dir}, checkName(dir)
+}
+
+func checkName(dir string) error {
+	if id, profile, _ := strings.Cut(filepath.Base(dir), "-"); id == "" || profile == "" {
+		return fmt.Errorf("%s is not a run: its name must be <id>-<profile>", dir)
+	}
+	return nil
 }
 
 // List lists the runs in the runs directory, oldest first.
