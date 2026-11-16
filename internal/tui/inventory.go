@@ -288,14 +288,8 @@ func (m model) loadRecent() tea.Cmd {
 	}
 	e := it.edge
 	return func() tea.Msg {
-		rows, err := store.Handshakes(s, e.From, e.JA4)
-		var match []store.Handshake
-		for _, r := range rows {
-			if r.Dst == e.To {
-				match = append(match, r)
-			}
-		}
-		return handshakesMsg{key: edgeKey(e), rows: match, err: err}
+		rows, err := store.Handshakes(s, e.From, e.To, e.JA4)
+		return handshakesMsg{key: edgeKey(e), rows: rows, err: err}
 	}
 }
 

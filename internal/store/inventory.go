@@ -39,7 +39,6 @@ type Host struct {
 type Handshake struct {
 	Time time.Time `json:"time"`
 	Run  string    `json:"run"`
-	Dst  string    `json:"dst"`
 }
 
 // Inventory lists every host the server's runs have seen, with the services
@@ -101,23 +100,22 @@ func Inventory(s *server.Server) ([]Host, error) {
 	return list, nil
 }
 
-// Handshakes lists the handshakes behind one host, or behind one service of
+// Handshakes lists the handshakes from one host to dst, or of one service of
 // it when ja4 is given, newest first.
-func Handshakes(s *server.Server, ip, ja4 string) ([]Handshake, error) {
+func Handshakes(s *server.Server, ip, dst, ja4 string) ([]Handshake, error) {
 	from, err := handshakeSource(s)
 	if err != nil || from == "" {
 		return nil, err
 	}
-	where := "ip = " + literal(ip)
+	where := "ip = " + literal(ip) + " AND dst = " + literal(dst)
 	if ja4 != "" {
 		where += " AND ja4 = " + literal(ja4)
 	}
 	var rows []struct {
 		Time string `json:"time"`
 		Run  string `json:"run"`
-		Dst  string `json:"dst"`
 	}
-	err = duck.JSON(s.DataDir(), `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run, dst
+	err = duck.JSON(s.DataDir(), `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run
 		FROM (`+from+`) WHERE `+where+` ORDER BY t DESC LIMIT 500`, &rows)
 	if err != nil {
 		return nil, err
@@ -128,7 +126,7 @@ func Handshakes(s *server.Server, ip, ja4 string) ([]Handshake, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Handshake{Time: t, Run: r.Run, Dst: r.Dst})
+		out = append(out, Handshake{Time: t, Run: r.Run})
 	}
 	return out, nil
 }
