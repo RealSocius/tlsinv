@@ -33,22 +33,9 @@ func StartAll(specs []string, opts Options, oracle bool) (run.Run, error) {
 	if opts.Native || opts.Into != "" {
 		return run.Run{}, fmt.Errorf("several interfaces record with the sensor container into a run of their own")
 	}
-	sensors := map[string]string{}
-	var names, networks []string
-	for _, spec := range specs {
-		name, iface := spec, spec
-		if pattern, ok := strings.CutPrefix(spec, networkPrefix); ok {
-			var err error
-			if name, iface, err = resolveNetwork(pattern); err != nil {
-				return run.Run{}, err
-			}
-			networks = append(networks, name)
-		}
-		if _, dup := sensors[name]; dup {
-			return run.Run{}, fmt.Errorf("%s is given twice", name)
-		}
-		sensors[name] = iface
-		names = append(names, name)
+	sensors, names, networks, err := sensorsOf(specs)
+	if err != nil {
+		return run.Run{}, err
 	}
 	image, err := docker.ImageID(docker.SensorImage)
 	if err != nil {
@@ -66,8 +53,8 @@ func StartAll(specs []string, opts Options, oracle bool) (run.Run, error) {
 	}
 	for _, name := range names {
 		o := opts
-		o.Into, o.As, o.network, o.ownsRun = r.Dir, name, slices.Contains(networks, name), true
-		if _, err := Start(sensors[name], o); err != nil {
+		o.Into, o.As = r.Dir, name
+		if _, err := startSensor(sensors[name], o, sensorSpec{network: slices.Contains(networks, name), ownsRun: true}); err != nil {
 			return r, fmt.Errorf("sensor %s: %w (tlsinv capture stop ends the rest)", name, err)
 		}
 	}
@@ -82,6 +69,25 @@ func StartAll(specs []string, opts Options, oracle bool) (run.Run, error) {
 	return r, nil
 }
 
+func sensorsOf(specs []string) (sensors map[string]string, names, networks []string, err error) {
+	sensors = map[string]string{}
+	for _, spec := range specs {
+		name, iface := spec, spec
+		if pattern, ok := strings.CutPrefix(spec, networkPrefix); ok {
+			if name, iface, err = resolveNetwork(pattern); err != nil {
+				return nil, nil, nil, err
+			}
+			networks = append(networks, name)
+		}
+		if _, dup := sensors[name]; dup {
+			return nil, nil, nil, fmt.Errorf("%s is given twice", name)
+		}
+		sensors[name] = iface
+		names = append(names, name)
+	}
+	return sensors, names, networks, nil
+}
+
 // Refresh runs every rotation while a run records Docker networks. It maps
 // their containers again, so every handshake can be attributed with the map
 // of its own time. A network that newly matches a pattern given at start (the
@@ -92,11 +98,28 @@ func Refresh(opts Options) error {
 	if err != nil {
 		return err
 	}
+	recording, err := recordedNetworks(names)
+	if err != nil {
+		return err
+	}
+	live, err := bridgeNetworks()
+	if err != nil {
+		return err
+	}
+	for dir, sensorOf := range recording {
+		if err := refreshRun(run.Run{Dir: dir}, sensorOf, live, opts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func recordedNetworks(names []string) (map[string]map[string]string, error) {
 	recording := map[string]map[string]string{}
 	for _, name := range names {
 		dir, owns, network, err := sensorInfo(name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if owns && network != "" {
 			if recording[dir] == nil {
@@ -105,55 +128,63 @@ func Refresh(opts Options) error {
 			recording[dir][network] = name
 		}
 	}
-	live, err := bridgeNetworks()
-	if err != nil {
+	return recording, nil
+}
+
+func refreshRun(r run.Run, sensorOf map[string]string, live []string, opts Options) error {
+	if err := stopGoneSensors(sensorOf, live); err != nil {
 		return err
 	}
-	for dir, sensorOf := range recording {
-		r := run.Run{Dir: dir}
-		for network, name := range sensorOf {
-			if slices.Contains(live, network) {
+	if err := startNewSensors(r, sensorOf, live, opts); err != nil {
+		return err
+	}
+	var networks []string
+	for network := range sensorOf {
+		networks = append(networks, network)
+	}
+	sort.Strings(networks)
+	return mapContainers(r, networks)
+}
+
+func stopGoneSensors(sensorOf map[string]string, live []string) error {
+	for network, name := range sensorOf {
+		if slices.Contains(live, network) {
+			continue
+		}
+		fmt.Printf("network %s is gone, stopping %s\n", network, name)
+		if err := removeSensor(name); err != nil {
+			return err
+		}
+		delete(sensorOf, network)
+	}
+	return nil
+}
+
+func startNewSensors(r run.Run, sensorOf map[string]string, live []string, opts Options) error {
+	var meta struct{ Interface string }
+	if err := r.ReadMeta(&meta); err != nil {
+		return err
+	}
+	for _, spec := range strings.Fields(meta.Interface) {
+		pattern, ok := strings.CutPrefix(spec, networkPrefix)
+		if !ok {
+			continue
+		}
+		for _, network := range live {
+			if matched, _ := filepath.Match(pattern, network); !matched || sensorOf[network] != "" {
 				continue
 			}
-			fmt.Printf("network %s is gone, stopping %s\n", network, name)
-			if err := removeSensor(name); err != nil {
+			bridge, err := bridgeOf(network)
+			if err != nil {
 				return err
 			}
-			delete(sensorOf, network)
-		}
-		var meta struct{ Interface string }
-		if err := r.ReadMeta(&meta); err != nil {
-			return err
-		}
-		for _, spec := range strings.Fields(meta.Interface) {
-			pattern, ok := strings.CutPrefix(spec, networkPrefix)
-			if !ok {
-				continue
+			fmt.Printf("network %s matches %s, starting a sensor\n", network, pattern)
+			o := opts
+			o.Into, o.As = r.Dir, network
+			if _, err := startSensor(bridge, o, sensorSpec{network: true, ownsRun: true}); err != nil {
+				return fmt.Errorf("sensor %s: %w", network, err)
 			}
-			for _, network := range live {
-				if matched, _ := filepath.Match(pattern, network); !matched || sensorOf[network] != "" {
-					continue
-				}
-				bridge, err := bridgeOf(network)
-				if err != nil {
-					return err
-				}
-				fmt.Printf("network %s matches %s, starting a sensor\n", network, pattern)
-				o := opts
-				o.Into, o.As, o.network, o.ownsRun = dir, network, true, true
-				if _, err := Start(bridge, o); err != nil {
-					return fmt.Errorf("sensor %s: %w", network, err)
-				}
-				sensorOf[network] = sensorName(network)
-			}
-		}
-		var networks []string
-		for network := range sensorOf {
-			networks = append(networks, network)
-		}
-		sort.Strings(networks)
-		if err := mapContainers(r, networks); err != nil {
-			return err
+			sensorOf[network] = sensorName(network)
 		}
 	}
 	return nil

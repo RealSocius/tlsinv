@@ -75,13 +75,7 @@ func Label(r run.Run, out io.Writer) error {
 // compares them with the pcaps of the same time, which measures live capture
 // loss and fails if one handshake has two JA4s.
 func Verify(r run.Run, out io.Writer) error {
-	if err := r.RequireDerived(); err != nil {
-		return err
-	}
-	if _, err := os.Stat(r.Path(run.PcapSSL)); err != nil {
-		return fmt.Errorf("%s: no processed pcaps yet, nothing to recompute", r.Dir)
-	}
-	if err := docker.EnsureImage(docker.VerifyImage); err != nil {
+	if err := verifyPrerequisites(r); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(r.Path(run.Derived, "reference"), 0o755); err != nil {
@@ -91,17 +85,7 @@ func Verify(r run.Run, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var todo []string
-	for _, pcap := range pcaps {
-		name := run.DerivedName(pcap)
-		if _, err := os.Stat(r.Path(run.PcapSSLDir, name+".json")); err != nil {
-			continue
-		}
-		if _, err := os.Stat(r.Path(run.Derived, "reference", name+".json")); err != nil {
-			todo = append(todo, pcap)
-		}
-	}
-	if len(todo) > 0 {
+	if todo := unverified(r, pcaps, "reference", ".json"); len(todo) > 0 {
 		fmt.Fprintf(out, "reference JA4 over %d pcaps …\n", len(todo))
 		if err := references(r, todo); err != nil {
 			return err
@@ -110,29 +94,56 @@ func Verify(r run.Run, out io.Writer) error {
 	if err := os.MkdirAll(r.Path(run.Derived, "tshark"), 0o755); err != nil {
 		return err
 	}
-	var dissect []string
-	for _, pcap := range pcaps {
-		name := run.DerivedName(pcap)
-		_, zeek := os.Stat(r.Path(run.PcapSSLDir, name+".json"))
-		if _, err := os.Stat(r.Path(run.Derived, "tshark", name+".csv")); err != nil && zeek == nil {
-			dissect = append(dissect, pcap)
-		}
-	}
-	if len(dissect) > 0 {
+	if dissect := unverified(r, pcaps, "tshark", ".csv"); len(dissect) > 0 {
 		fmt.Fprintf(out, "tshark's own JA4 over %d pcaps …\n", len(dissect))
 		if err := dissector(r, dissect); err != nil {
 			return err
 		}
 	}
-	if err := sql(r, "verify.sql", out); err != nil {
+	failures, err := verifyFailures(r, out)
+	if err != nil {
 		return err
 	}
-	if err := sql(r, "tshark.sql", out); err != nil {
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+func verifyPrerequisites(r run.Run) error {
+	if err := r.RequireDerived(); err != nil {
 		return err
+	}
+	if _, err := os.Stat(r.Path(run.PcapSSL)); err != nil {
+		return fmt.Errorf("%s: no processed pcaps yet, nothing to recompute", r.Dir)
+	}
+	return docker.EnsureImage(docker.VerifyImage)
+}
+
+func unverified(r run.Run, pcaps []string, dir, ext string) []string {
+	var todo []string
+	for _, pcap := range pcaps {
+		name := run.DerivedName(pcap)
+		if _, err := os.Stat(r.Path(run.PcapSSLDir, name+".json")); err != nil {
+			continue
+		}
+		if _, err := os.Stat(r.Path(run.Derived, dir, name+ext)); err != nil {
+			todo = append(todo, pcap)
+		}
+	}
+	return todo
+}
+
+func verifyFailures(r run.Run, out io.Writer) ([]string, error) {
+	if err := sql(r, "verify.sql", out); err != nil {
+		return nil, err
+	}
+	if err := sql(r, "tshark.sql", out); err != nil {
+		return nil, err
 	}
 	bad, err := count(r, fmt.Sprintf("SELECT count(*) FROM '"+run.JA4Verify+"' WHERE verdict NOT IN ('match', '%s')", knownReferenceDefect))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var failures []string
 	if bad > 0 {
@@ -140,24 +151,22 @@ func Verify(r run.Run, out io.Writer) error {
 	}
 	records, err := r.Records()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(records) > 0 {
-		if err := sql(r, "coverage.sql", out); err != nil {
-			return err
-		}
-		mismatched, err := count(r, "SELECT count(*) FROM '"+run.Coverage+"' WHERE verdict = 'mismatch'")
-		if err != nil {
-			return err
-		}
-		if mismatched > 0 {
-			failures = append(failures, fmt.Sprintf("%d handshakes have another JA4 in the records than in the pcap, see "+run.Coverage, mismatched))
-		}
+	if len(records) == 0 {
+		return failures, nil
 	}
-	if len(failures) > 0 {
-		return errors.New(strings.Join(failures, "; "))
+	if err := sql(r, "coverage.sql", out); err != nil {
+		return nil, err
 	}
-	return nil
+	mismatched, err := count(r, "SELECT count(*) FROM '"+run.Coverage+"' WHERE verdict = 'mismatch'")
+	if err != nil {
+		return nil, err
+	}
+	if mismatched > 0 {
+		failures = append(failures, fmt.Sprintf("%d handshakes have another JA4 in the records than in the pcap, see "+run.Coverage, mismatched))
+	}
+	return failures, nil
 }
 
 // Check fails if a checksum does not match, an expected host produced no JA4
@@ -323,24 +332,42 @@ func containerMachines(r run.Run) ([]machine, error) {
 		return nil, errors.New(run.MetaFile + " lists no machines and the run has no container maps: there are no host addresses to label by")
 	}
 	sort.Strings(maps)
-	times := make([]float64, len(maps))
-	owners := make([]map[string]string, len(maps))
-	ips := map[string]bool{}
+	times, owners, ips, err := readContainerMaps(maps)
+	if err != nil {
+		return nil, err
+	}
+	var machines []machine
+	for ip := range ips {
+		machines = append(machines, ownerWindows(ip, times, owners)...)
+	}
+	sort.Slice(machines, func(i, j int) bool {
+		if machines[i].IP != machines[j].IP {
+			return machines[i].IP < machines[j].IP
+		}
+		return machines[j].From != nil && (machines[i].From == nil || *machines[i].From < *machines[j].From)
+	})
+	return machines, nil
+}
+
+func readContainerMaps(maps []string) (times []float64, owners []map[string]string, ips map[string]bool, err error) {
+	times = make([]float64, len(maps))
+	owners = make([]map[string]string, len(maps))
+	ips = map[string]bool{}
 	for i, path := range maps {
 		t, err := time.Parse("20060102T150405Z", run.ContainerMapStamp(path))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
 		times[i] = float64(t.Unix())
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		var networks []struct {
 			Containers map[string]struct{ Name, IPv4Address string }
 		}
 		if err := json.Unmarshal(data, &networks); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
 		owners[i] = map[string]string{}
 		for _, n := range networks {
@@ -350,49 +377,50 @@ func containerMachines(r run.Run) ([]machine, error) {
 			}
 		}
 	}
+	return times, owners, ips, nil
+}
+
+func ownerWindows(ip string, times []float64, owners []map[string]string) []machine {
 	var machines []machine
-	for ip := range ips {
-		var open *machine
-		for i := range maps {
-			name := owners[i][ip]
-			if i+1 < len(maps) {
-				if next := owners[i+1][ip]; name == "" {
-					name = next
-				} else if next != "" && next != name {
-					fmt.Fprintf(os.Stderr, "%s changes from %s to %s between two maps, left unlabelled there\n", ip, name, next)
-					name = ""
-				}
-			}
-			var from, to *float64
-			if i > 0 {
-				from = &times[i]
-			}
-			if i+1 < len(maps) {
-				to = &times[i+1]
-			}
-			if open != nil && open.Name == name {
-				open.To = to
-				continue
-			}
-			if open != nil {
-				machines = append(machines, *open)
-				open = nil
-			}
-			if name != "" {
-				open = &machine{Name: name, IP: ip, From: from, To: to}
-			}
+	var open *machine
+	for i := range owners {
+		name := windowOwner(ip, owners, i)
+		var from, to *float64
+		if i > 0 {
+			from = &times[i]
+		}
+		if i+1 < len(owners) {
+			to = &times[i+1]
+		}
+		if open != nil && open.Name == name {
+			open.To = to
+			continue
 		}
 		if open != nil {
 			machines = append(machines, *open)
+			open = nil
+		}
+		if name != "" {
+			open = &machine{Name: name, IP: ip, From: from, To: to}
 		}
 	}
-	sort.Slice(machines, func(i, j int) bool {
-		if machines[i].IP != machines[j].IP {
-			return machines[i].IP < machines[j].IP
+	if open != nil {
+		machines = append(machines, *open)
+	}
+	return machines
+}
+
+func windowOwner(ip string, owners []map[string]string, i int) string {
+	name := owners[i][ip]
+	if i+1 < len(owners) {
+		if next := owners[i+1][ip]; name == "" {
+			name = next
+		} else if next != "" && next != name {
+			fmt.Fprintf(os.Stderr, "%s changes from %s to %s between two maps, left unlabelled there\n", ip, name, next)
+			name = ""
 		}
-		return machines[j].From != nil && (machines[i].From == nil || *machines[i].From < *machines[j].From)
-	})
-	return machines, nil
+	}
+	return name
 }
 
 func sql(r run.Run, file string, w io.Writer) error {

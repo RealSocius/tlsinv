@@ -43,37 +43,20 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	obs = dedup(obs, regimes[len(regimes)-1].feats, window)
+	obs = dedup(obs, dedupFeats, window)
 	fmt.Fprintf(progress, "%d observations after folding repeats in %s\n", len(obs), window)
-	out := r.Path(run.Derived, "resolve", "apply-"+saved.Run+"-"+filepath.Base(modelDir))
-	if err := os.MkdirAll(out, 0o755); err != nil {
+	out, err := makeResultDir(r, "apply-"+saved.Run+"-"+filepath.Base(modelDir))
+	if err != nil {
 		return "", err
 	}
 	var predictions []map[string]any
 	for _, reg := range regimes {
 		for _, name := range models {
-			calPred, preds, _, err := fitAndPredict(name, saved.Fit, saved.Calibrate, obs, reg.feats, saved.Alpha)
-			if err != nil {
-				return "", fmt.Errorf("%s %s: %w", reg.name, name, err)
-			}
-			z := make([]float64, len(saved.Calibrate))
-			right := make([]bool, len(saved.Calibrate))
-			for i, p := range calPred {
-				class, _, lo := p.top()
-				z[i], right[i] = lo, class == saved.Calibrate[i].Label
-			}
-			platt, err := fitPlatt(z, right)
+			rows, err := applyModel(reg, name, saved, obs)
 			if err != nil {
 				return "", err
 			}
-			iso := fitIsotonic(z, right)
-			for i, p := range preds {
-				class, conf, lo := p.top()
-				row := map[string]any{"model": name, "regime": reg.name, "host": obs[i].Host, "t": obs[i].T,
-					"ja4": obs[i].F[featJA4], "ja4s": obs[i].F[featJA4S], "port": obs[i].F[featPort], "sni": obs[i].F[featSNI],
-					"pred": class, "p": conf, "q_platt": platt.Map(lo), "q_isotonic": iso.Map(lo), "log_odds": clampLogOdds(lo)}
-				predictions = append(predictions, row)
-			}
+			predictions = append(predictions, rows...)
 		}
 	}
 	if err := run.WriteJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
@@ -83,13 +66,32 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 	return out, writeParquet(out, "predictions", predictions)
 }
 
+func applyModel(reg regime, name string, saved savedModel, obs []observation) ([]map[string]any, error) {
+	calPred, preds, _, err := fitAndPredict(name, saved.Fit, saved.Calibrate, obs, reg.feats, saved.Alpha)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", reg.name, name, err)
+	}
+	platt, iso, err := fitCalibrators(calPred, saved.Calibrate)
+	if err != nil {
+		return nil, err
+	}
+	var rows []map[string]any
+	for i, p := range preds {
+		class, conf, lo := p.top()
+		rows = append(rows, map[string]any{"model": name, "regime": reg.name, "host": obs[i].Host, "t": obs[i].T,
+			"ja4": obs[i].F[featJA4], "ja4s": obs[i].F[featJA4S], "port": obs[i].F[featPort], "sni": obs[i].F[featSNI],
+			"pred": class, "p": conf, "q_platt": platt.Map(lo), "q_isotonic": iso.Map(lo), "log_odds": clampLogOdds(lo)})
+	}
+	return rows, nil
+}
+
 // Test measures the saved model on the labelled handshakes of another run,
 // refitted from the saved lab data alone: nothing of the tested run is used
 // for fitting, calibrating or choosing alpha (D02, D79). Labels are mapped
 // to the model's level through opts.StacksCSV.
 func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string, error) {
-	if opts.Unit != "observation" && opts.Unit != "host" {
-		return "", fmt.Errorf("bootstrap unit %q: use observation or host", opts.Unit)
+	if err := validateUnit(opts.Unit); err != nil {
+		return "", err
 	}
 	saved, window, err := readSaved(modelDir)
 	if err != nil {
@@ -99,7 +101,7 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 	if err != nil {
 		return "", err
 	}
-	test := dedup(all, regimes[len(regimes)-1].feats, window)
+	test := dedup(all, dedupFeats, window)
 	fmt.Fprintf(progress, "%d test observations after folding repeats in %s\n", len(test), window)
 	code, err := run.CurrentCode()
 	if err != nil {
@@ -110,17 +112,13 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 	if opts.Unit != "observation" {
 		name += "-by-" + opts.Unit
 	}
-	out := r.Path(run.Derived, "resolve", name)
-	if err := os.MkdirAll(out, 0o755); err != nil {
+	out, err := makeResultDir(r, name)
+	if err != nil {
 		return "", err
 	}
-	var res results
-	for _, reg := range regimes {
-		for _, m := range models {
-			if err := res.add(reg, m, saved.Fit, saved.Calibrate, test, opts); err != nil {
-				return "", err
-			}
-		}
+	res, err := fitGrid(saved.Fit, saved.Calibrate, test, opts)
+	if err != nil {
+		return "", err
 	}
 	if err := run.WriteJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
 		"model_run": saved.Run, "model_tlsinv": saved.Code, "level": saved.Level, "window": saved.Window, "stacks": opts.StacksCSV,

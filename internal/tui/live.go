@@ -125,21 +125,7 @@ func (m model) liveMapEdges() []topology.Edge {
 func (m model) renderLive(width, height int) string {
 	v := m.live
 	sources := topology.Sources(v.edges.Edges(m.cfg.Classes(), time.Now()))
-	total := 0
-	for _, s := range sources {
-		total += s.InWindow
-	}
-	state := styOK.Render("● live")
-	if v.paused {
-		state = styWarn.Render("‖ paused")
-	}
-	head := fmt.Sprintf("%s  %s in the last minute", state, count(total, "handshake"))
-	if !v.polled.IsZero() {
-		head += styDim.Render("  · read " + ago(v.polled) + ", every 5s · c clears")
-	}
-	if v.err != nil {
-		head += "  " + styFail.Render(v.err.Error())
-	}
+	head := v.head(sources)
 	if len(sources) == 0 {
 		return head + "\n" + styDim.Render("\nNo live data. Live data comes from runs that are recording: start a capture\n(tlsinv capture start, or experiment/lab/lab.sh start) and traffic appears here within seconds.")
 	}
@@ -166,9 +152,31 @@ func (m model) renderLive(width, height int) string {
 		conns.rows = append(conns.rows, row)
 	}
 
-	e := src.Edges[esel]
-	detail := pane{title: "Detail", sel: -1}
-	detail.rows = []string{
+	detail := pane{title: "Detail", sel: -1, rows: liveDetail(src, src.Edges[esel], width)}
+	return head + "\n" + renderPanes([3]pane{list, conns, detail}, v.focus, width, height-1)
+}
+
+func (v liveView) head(sources []topology.Source) string {
+	total := 0
+	for _, s := range sources {
+		total += s.InWindow
+	}
+	state := styOK.Render("● live")
+	if v.paused {
+		state = styWarn.Render("‖ paused")
+	}
+	head := fmt.Sprintf("%s  %s in the last minute", state, count(total, "handshake"))
+	if !v.polled.IsZero() {
+		head += styDim.Render("  · read " + ago(v.polled) + ", every 5s · c clears")
+	}
+	if v.err != nil {
+		head += "  " + styFail.Render(v.err.Error())
+	}
+	return head
+}
+
+func liveDetail(src topology.Source, e topology.LiveEdge, width int) []string {
+	rows := []string{
 		styHeading.Render(src.Name + " → " + e.Target()),
 		styDim.Render(topology.Scope(e.Internal) + " · class " + e.Class),
 		"",
@@ -180,15 +188,15 @@ func (m model) renderLive(width, height int) string {
 		fmt.Sprintf("since        %s, %d× · last %s", e.First.Format("15:04:05"), e.Handshakes, e.Last.Format("15:04:05")),
 	}
 	if len(src.Members) > 1 {
-		detail.rows = append(detail.rows, "", styHeading.Render(fmt.Sprintf("%d hosts, same calls", len(src.Members))))
-		detail.rows = append(detail.rows, wrap(strings.Join(src.Members, ", "), max(20, panelWidths(width)[2]-4))...)
+		rows = append(rows, "", styHeading.Render(fmt.Sprintf("%d hosts, same calls", len(src.Members))))
+		rows = append(rows, wrap(strings.Join(src.Members, ", "), max(20, panelWidths(width)[2]-4))...)
 	}
-	detail.rows = append(detail.rows, "", styHeading.Render("recent"))
+	rows = append(rows, "", styHeading.Render("recent"))
 	for i := len(e.Recent) - 1; i >= 0; i-- {
 		ev := e.Recent[i]
-		detail.rows = append(detail.rows, fmt.Sprintf("%s  %s:%d → :%d", ev.Time.Format("15:04:05"), ev.FromName, ev.FromPort, ev.Port))
+		rows = append(rows, fmt.Sprintf("%s  %s:%d → :%d", ev.Time.Format("15:04:05"), ev.FromName, ev.FromPort, ev.Port))
 	}
-	return head + "\n" + renderPanes([3]pane{list, conns, detail}, v.focus, width, height-1)
+	return rows
 }
 
 // wrap breaks text at spaces into lines of at most width.

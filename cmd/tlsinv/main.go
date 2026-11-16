@@ -81,23 +81,11 @@ func dispatch(args []string) error {
 	}
 	switch args[0] {
 	case "build":
-		for _, image := range []string{docker.SensorImage, docker.VerifyImage} {
-			fmt.Fprintln(os.Stderr, "building", image)
-			if err := docker.Build(image, os.Stderr); err != nil {
-				return err
-			}
-			fmt.Println("built", image)
-		}
-		return nil
+		return buildImages()
 	case "capture":
 		return captureCmd(args[1:])
 	case "version":
-		code, err := run.CurrentCode()
-		if err != nil {
-			return err
-		}
-		fmt.Printf("tlsinv %s dirty=%t\n", code.Commit, code.Dirty)
-		return nil
+		return printVersion()
 	case "server":
 		return serverCmd(args[1:])
 	case "oracle":
@@ -118,34 +106,58 @@ func dispatch(args []string) error {
 	case "resolve":
 		return resolveRun(args[1:])
 	case "process", "label", "verify", "integrity":
-		rebuild := args[0] == "process" && len(args) > 1 && args[1] == "--rebuild"
-		if rebuild {
-			args = append(args[:1], args[2:]...)
-		}
-		if len(args) < 2 {
-			return fmt.Errorf("usage: tlsinv %s <run>", args[0])
-		}
-		r, err := run.Resolve(args[1])
-		if err != nil {
-			return err
-		}
-		if rebuild {
-			kept, err := r.SetDerivedAside()
-			if err != nil {
-				return err
-			}
-			fmt.Println("kept the previous derived/ as", kept)
-		}
-		step := pipeline.Step(args[0])
-		err = pipeline.RunLocal(r, step, args[2:], os.Stdout)
-		if step == pipeline.StepProcess && errors.Is(err, ingest.ErrNothingCompleted) {
-			fmt.Println(err)
-			return nil
-		}
-		return err
+		return runStep(args)
 	default:
 		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
 	}
+}
+
+func buildImages() error {
+	for _, image := range []string{docker.SensorImage, docker.VerifyImage} {
+		fmt.Fprintln(os.Stderr, "building", image)
+		if err := docker.Build(image, os.Stderr); err != nil {
+			return err
+		}
+		fmt.Println("built", image)
+	}
+	return nil
+}
+
+func printVersion() error {
+	code, err := run.CurrentCode()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("tlsinv %s dirty=%t\n", code.Commit, code.Dirty)
+	return nil
+}
+
+func runStep(args []string) error {
+	rebuild := args[0] == "process" && len(args) > 1 && args[1] == "--rebuild"
+	if rebuild {
+		args = append(args[:1], args[2:]...)
+	}
+	if len(args) < 2 {
+		return fmt.Errorf("usage: tlsinv %s <run>", args[0])
+	}
+	r, err := run.Resolve(args[1])
+	if err != nil {
+		return err
+	}
+	if rebuild {
+		kept, err := r.SetDerivedAside()
+		if err != nil {
+			return err
+		}
+		fmt.Println("kept the previous derived/ as", kept)
+	}
+	step := pipeline.Step(args[0])
+	err = pipeline.RunLocal(r, step, args[2:], os.Stdout)
+	if step == pipeline.StepProcess && errors.Is(err, ingest.ErrNothingCompleted) {
+		fmt.Println(err)
+		return nil
+	}
+	return err
 }
 
 func captureCmd(args []string) error {
@@ -154,48 +166,14 @@ func captureCmd(args []string) error {
 	}
 	switch args[0] {
 	case "start":
-		fs := flag.NewFlagSet("capture start", flag.ContinueOnError)
-		rotate := fs.Duration("rotate", capture.DefaultRotate, "close a pcap every interval")
-		into := fs.String("into", "", "record into this open run")
-		as := fs.String("as", "", "sensor name inside the run")
-		native := fs.Bool("native", false, "record with the host's tcpdump under systemd, without Docker")
-		oracle := fs.Bool("oracle", false, "also record which process opened each connection")
-		every := fs.Duration("sample-every", 0, "record pcaps only at the start of every interval")
-		window := fs.Duration("sample-for", 0, "length of each pcap window")
-		var specs []string
-		for _, a := range args[1:] {
-			if strings.HasPrefix(a, "-") {
-				break
-			}
-			specs = append(specs, a)
-		}
-		if len(specs) == 0 {
-			return fmt.Errorf("usage: tlsinv capture start <interface>... [--rotate 5m] [--into <run> --as <name>] [--oracle]")
-		}
-		if err := fs.Parse(args[1+len(specs):]); err != nil {
-			return err
-		}
-		opts := capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native, Sample: capture.NewSample(*every, *window)}
-		var r run.Run
-		var err error
-		if len(specs) == 1 && !*oracle && !strings.HasPrefix(specs[0], "docker:") {
-			r, err = capture.Start(specs[0], opts)
-		} else {
-			r, err = capture.StartAll(specs, opts, *oracle)
-		}
-		if err == nil {
-			fmt.Println("run", r.Dir)
-		}
-		return err
+		return captureStart(args[1:])
 	case "refresh":
 		fs := flag.NewFlagSet("capture refresh", flag.ContinueOnError)
-		rotate := fs.Duration("rotate", capture.DefaultRotate, "close a pcap every interval")
-		every := fs.Duration("sample-every", 0, "record pcaps only at the start of every interval")
-		window := fs.Duration("sample-for", 0, "length of each pcap window")
+		recording := recordingFlags(fs)
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		return capture.Refresh(capture.Options{Rotate: *rotate, Sample: capture.NewSample(*every, *window)})
+		return capture.Refresh(recording())
 	case "stop":
 		return capture.Stop()
 	case "status":
@@ -205,6 +183,57 @@ func captureCmd(args []string) error {
 	default:
 		return fmt.Errorf("unknown capture command %q", args[0])
 	}
+}
+
+func captureStart(args []string) error {
+	fs := flag.NewFlagSet("capture start", flag.ContinueOnError)
+	recording := recordingFlags(fs)
+	into := fs.String("into", "", "record into this open run")
+	as := fs.String("as", "", "sensor name inside the run")
+	native := fs.Bool("native", false, "record with the host's tcpdump under systemd, without Docker")
+	oracle := fs.Bool("oracle", false, "also record which process opened each connection")
+	specs := leadingOperands(args)
+	if len(specs) == 0 {
+		return fmt.Errorf("usage: tlsinv capture start <interface>... [--rotate 5m] [--into <run> --as <name>] [--oracle]")
+	}
+	if err := fs.Parse(args[len(specs):]); err != nil {
+		return err
+	}
+	opts := recording()
+	opts.Into, opts.As, opts.Native = *into, *as, *native
+	var r run.Run
+	var err error
+	if len(specs) == 1 && !*oracle && !strings.HasPrefix(specs[0], "docker:") {
+		r, err = capture.Start(specs[0], opts)
+	} else {
+		r, err = capture.StartAll(specs, opts, *oracle)
+	}
+	if err == nil {
+		fmt.Println("run", r.Dir)
+	}
+	return err
+}
+
+func recordingFlags(fs *flag.FlagSet) func() capture.Options {
+	rotate := fs.Duration("rotate", capture.DefaultRotate, "close a pcap every interval")
+	every := fs.Duration("sample-every", 0, "record pcaps only at the start of every interval")
+	window := fs.Duration("sample-for", 0, "length of each pcap window")
+	return func() capture.Options {
+		return capture.Options{Rotate: *rotate, Sample: capture.NewSample(*every, *window)}
+	}
+}
+
+// leadingOperands are the arguments before the first flag: the interfaces
+// come before the flags, and flag.Parse stops at the first non-flag.
+func leadingOperands(args []string) []string {
+	var operands []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			break
+		}
+		operands = append(operands, a)
+	}
+	return operands
 }
 
 func listRuns() error {
@@ -368,30 +397,7 @@ func serverCmd(args []string) error {
 
 func resolveRun(args []string) error {
 	if len(args) >= 3 && args[0] == "apply" {
-		r, err := run.Resolve(args[2])
-		if err != nil {
-			return err
-		}
-		fs := flag.NewFlagSet("resolve apply", flag.ContinueOnError)
-		stacks := fs.String("stacks", "", "program,stack mapping of the run's processes: measure on its labels instead of only predicting")
-		resamples := fs.Int("resamples", 2000, "bootstrap resamples")
-		unit := fs.String("unit", "observation", "bootstrap unit: observation or host")
-		seed := fs.Uint64("seed", 1, "bootstrap seed")
-		if err := fs.Parse(args[3:]); err != nil {
-			return err
-		}
-		if *stacks == "" {
-			out, err := resolve.Apply(r, args[1], os.Stdout)
-			if err == nil {
-				fmt.Println("predictions in", out)
-			}
-			return err
-		}
-		out, err := resolve.Test(r, args[1], resolve.Options{StacksCSV: *stacks, Resamples: *resamples, Unit: *unit, Seed: *seed}, os.Stdout)
-		if err == nil {
-			fmt.Println("results in", out)
-		}
-		return err
+		return resolveApply(args[1], args[2], args[3:])
 	}
 	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
 		return fmt.Errorf("usage: tlsinv resolve <run> --split <yaml> --stacks <csv>")
@@ -422,6 +428,33 @@ func resolveRun(args []string) error {
 	}
 	out, err := resolve.Evaluate(r, resolve.Options{Split: split, StacksCSV: *stacks, Level: *level, Window: *window,
 		Resamples: *resamples, Unit: *unit, Seed: *seed, Alpha: *alpha, Holdout: splitList(*holdout)}, os.Stdout)
+	if err == nil {
+		fmt.Println("results in", out)
+	}
+	return err
+}
+
+func resolveApply(modelDir, runArg string, args []string) error {
+	r, err := run.Resolve(runArg)
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("resolve apply", flag.ContinueOnError)
+	stacks := fs.String("stacks", "", "program,stack mapping of the run's processes: measure on its labels instead of only predicting")
+	resamples := fs.Int("resamples", 2000, "bootstrap resamples")
+	unit := fs.String("unit", "observation", "bootstrap unit: observation or host")
+	seed := fs.Uint64("seed", 1, "bootstrap seed")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *stacks == "" {
+		out, err := resolve.Apply(r, modelDir, os.Stdout)
+		if err == nil {
+			fmt.Println("predictions in", out)
+		}
+		return err
+	}
+	out, err := resolve.Test(r, modelDir, resolve.Options{StacksCSV: *stacks, Resamples: *resamples, Unit: *unit, Seed: *seed}, os.Stdout)
 	if err == nil {
 		fmt.Println("results in", out)
 	}

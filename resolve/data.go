@@ -46,6 +46,11 @@ var regimes = []regime{
 	{"R3", []int{featJA4, featJA4S, featPort, featSNI}},
 }
 
+// dedupFeats are the finest regime's features. Observations are
+// deduplicated once on them, so every regime predicts the same observations
+// and the regimes can be compared.
+var dedupFeats = regimes[len(regimes)-1].feats
+
 type regime struct {
 	name  string
 	feats []int

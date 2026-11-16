@@ -47,10 +47,11 @@ type Options struct {
 	Native bool
 	// Sample limits the pcaps to windows; nil records them all the time.
 	Sample *Sample
-	// Set by StartAll: the sensor records a Docker network, and stopping it
-	// ends the run StartAll opened.
-	network, ownsRun bool
 }
+
+// sensorSpec is set by StartAll and Refresh: the sensor records a Docker
+// network, and stopping it ends the run StartAll opened.
+type sensorSpec struct{ network, ownsRun bool }
 
 // Sample records pcaps for For once in every Every, aligned to UTC, starting
 // at an offset drawn anew for every interval: a fixed phase could coincide
@@ -86,72 +87,36 @@ const (
 )
 
 func Start(iface string, opts Options) (run.Run, error) {
-	name := sensorName(opts.As)
-	if docker.Exists(name) || unitActive(nativeUnit) {
-		return run.Run{}, fmt.Errorf("sensor %s is running already; run 'tlsinv capture stop' first", name)
-	}
-	if opts.Rotate < time.Second {
-		return run.Run{}, fmt.Errorf("rotation %s is too short", opts.Rotate)
-	}
-	if s := opts.Sample; s != nil && (s.For < Duration(time.Second) || s.For >= s.Every) {
-		return run.Run{}, fmt.Errorf("sample window %s every %s: the window must be shorter than the interval", time.Duration(s.For), time.Duration(s.Every))
-	}
-	if opts.Native && opts.Sample != nil {
-		return run.Run{}, fmt.Errorf("the native sensor records pcaps only; sampling them would leave gaps without records")
-	}
-	meta := Meta{Interface: iface, PcapSample: opts.Sample}
-	if opts.Native {
-		version, err := sh.Line("", "tcpdump", "--version")
-		if err != nil {
-			return run.Run{}, fmt.Errorf("tcpdump: %w", err)
-		}
-		meta.Tcpdump = strings.SplitN(version, "\n", 2)[0]
-	} else {
-		image, err := docker.ImageID(docker.SensorImage)
-		if err != nil {
-			return run.Run{}, fmt.Errorf("sensor image missing, run 'tlsinv build': %w", err)
-		}
-		meta.SensorImage = image
-	}
+	return startSensor(iface, opts, sensorSpec{})
+}
 
-	var r run.Run
-	var err error
-	sensor, owns := "", opts.Into == "" || opts.ownsRun
-	if opts.Into == "" {
-		if r, err = newSiteRun(meta); err != nil {
-			return r, err
-		}
-	} else {
-		if opts.As == "" {
-			return run.Run{}, fmt.Errorf("recording into a run needs --as <sensor name>")
-		}
-		if r, err = run.Resolve(opts.Into); err != nil {
-			return r, err
-		}
-		if !r.Recording() {
-			return r, fmt.Errorf("%s is not open for recording", r.Dir)
-		}
-		sensor = opts.As
+func startSensor(iface string, opts Options, spec sensorSpec) (run.Run, error) {
+	name := sensorName(opts.As)
+	if err := checkStart(name, opts); err != nil {
+		return run.Run{}, err
+	}
+	meta, err := sensorMeta(iface, opts)
+	if err != nil {
+		return run.Run{}, err
+	}
+	r, sensor, err := openSensorRun(meta, opts)
+	if err != nil {
+		return r, err
 	}
 	pcapDir, liveDir, recordDir := run.PcapDir(sensor), run.LiveDir(sensor), run.RecordDir(sensor)
-	for _, dir := range []string{pcapDir, liveDir, recordDir} {
-		if err := os.MkdirAll(r.Path(dir), 0o755); err != nil {
-			return r, err
-		}
+	if err := makeDirs(r, pcapDir, liveDir, recordDir); err != nil {
+		return r, err
 	}
+	owns := opts.Into == "" || spec.ownsRun
 	if opts.Native {
 		return r, startNative(r, r.Path(pcapDir), iface, opts.Rotate, owns)
 	}
-
-	policy := path.Join(recordDir, "sensor.zeek")
-	if err := os.WriteFile(r.Path(policy), []byte(zeekPolicy("/run/"+recordDir, opts.Rotate)), 0o644); err != nil {
-		return r, err
-	}
-	if err := r.Seal(policy); err != nil {
+	policy, err := sealPolicy(r, recordDir, opts.Rotate)
+	if err != nil {
 		return r, err
 	}
 	network := ""
-	if opts.network {
+	if spec.network {
 		network = opts.As
 	}
 	_, err = sh.Out("", nil, "docker", "run", "-d", "--name", name, "--restart", "unless-stopped",
@@ -160,6 +125,74 @@ func Start(iface string, opts Options) (run.Run, error) {
 		"-v", r.Dir+":/run", docker.SensorImage, "bash", "-c",
 		sensorScript(iface, "/run/"+liveDir, "/run/"+recordDir, "/run/"+pcapDir, "/run/"+policy, opts))
 	return r, err
+}
+
+func checkStart(name string, opts Options) error {
+	if docker.Exists(name) || unitActive(nativeUnit) {
+		return fmt.Errorf("sensor %s is running already; run 'tlsinv capture stop' first", name)
+	}
+	if opts.Rotate < time.Second {
+		return fmt.Errorf("rotation %s is too short", opts.Rotate)
+	}
+	if s := opts.Sample; s != nil && (s.For < Duration(time.Second) || s.For >= s.Every) {
+		return fmt.Errorf("sample window %s every %s: the window must be shorter than the interval", time.Duration(s.For), time.Duration(s.Every))
+	}
+	if opts.Native && opts.Sample != nil {
+		return fmt.Errorf("the native sensor records pcaps only; sampling them would leave gaps without records")
+	}
+	return nil
+}
+
+func sensorMeta(iface string, opts Options) (Meta, error) {
+	meta := Meta{Interface: iface, PcapSample: opts.Sample}
+	if opts.Native {
+		version, err := sh.Line("", "tcpdump", "--version")
+		if err != nil {
+			return meta, fmt.Errorf("tcpdump: %w", err)
+		}
+		meta.Tcpdump = strings.SplitN(version, "\n", 2)[0]
+		return meta, nil
+	}
+	image, err := docker.ImageID(docker.SensorImage)
+	if err != nil {
+		return meta, fmt.Errorf("sensor image missing, run 'tlsinv build': %w", err)
+	}
+	meta.SensorImage = image
+	return meta, nil
+}
+
+func openSensorRun(meta Meta, opts Options) (r run.Run, sensor string, err error) {
+	if opts.Into == "" {
+		r, err = newSiteRun(meta)
+		return r, "", err
+	}
+	if opts.As == "" {
+		return run.Run{}, "", fmt.Errorf("recording into a run needs --as <sensor name>")
+	}
+	if r, err = run.Resolve(opts.Into); err != nil {
+		return r, "", err
+	}
+	if !r.Recording() {
+		return r, "", fmt.Errorf("%s is not open for recording", r.Dir)
+	}
+	return r, opts.As, nil
+}
+
+func makeDirs(r run.Run, dirs ...string) error {
+	for _, dir := range dirs {
+		if err := os.MkdirAll(r.Path(dir), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sealPolicy(r run.Run, recordDir string, rotate time.Duration) (string, error) {
+	policy := path.Join(recordDir, "sensor.zeek")
+	if err := os.WriteFile(r.Path(policy), []byte(zeekPolicy("/run/"+recordDir, rotate)), 0o644); err != nil {
+		return "", err
+	}
+	return policy, r.Seal(policy)
 }
 
 // recordStreams are the Zeek logs kept as evidence; every other log is
@@ -291,28 +324,12 @@ func Stop() error {
 	if err := stopRefresh(); err != nil {
 		return err
 	}
-	owned := map[string][]string{}
-	for _, name := range names {
-		dir, owns, network, err := sensorInfo(name)
-		if err != nil {
-			return err
-		}
-		if owns {
-			owned[dir] = append(owned[dir], network)
-		}
+	owned, err := ownedRuns(names)
+	if err != nil {
+		return err
 	}
-	for dir, networks := range owned {
-		var mapped []string
-		for _, n := range networks {
-			if n != "" {
-				mapped = append(mapped, n)
-			}
-		}
-		if len(mapped) > 0 {
-			if err := mapContainers(run.Run{Dir: dir}, mapped); err != nil {
-				return err
-			}
-		}
+	if err := mapOwnedNetworks(owned); err != nil {
+		return err
 	}
 	for _, name := range names {
 		if err := removeSensor(name); err != nil {
@@ -327,6 +344,37 @@ func Stop() error {
 	for dir := range owned {
 		if err := (run.Run{Dir: dir}).SealAll(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func ownedRuns(names []string) (map[string][]string, error) {
+	owned := map[string][]string{}
+	for _, name := range names {
+		dir, owns, network, err := sensorInfo(name)
+		if err != nil {
+			return nil, err
+		}
+		if owns {
+			owned[dir] = append(owned[dir], network)
+		}
+	}
+	return owned, nil
+}
+
+func mapOwnedNetworks(owned map[string][]string) error {
+	for dir, networks := range owned {
+		var mapped []string
+		for _, n := range networks {
+			if n != "" {
+				mapped = append(mapped, n)
+			}
+		}
+		if len(mapped) > 0 {
+			if err := mapContainers(run.Run{Dir: dir}, mapped); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

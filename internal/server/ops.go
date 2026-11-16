@@ -20,7 +20,32 @@ func Test(s *Server) ([]Check, error) {
 	if err := s.requireSSH("test"); err != nil {
 		return nil, err
 	}
-	type check struct{ name, script string }
+	checks := serverChecks(s)
+	// One connection for all checks: each runs in its own subshell, and its
+	// exit code and output come back framed by markers.
+	var script strings.Builder
+	for i, ch := range checks {
+		fmt.Fprintf(&script, "echo '@@%d'; ( %s ) 2>&1; rc=$?; echo; echo \"@@rc $rc\"\n", i, ch.script)
+	}
+	res, err := s.Run(script.String())
+	if err != nil && res == "" {
+		return []Check{{Name: "reachable", OK: false, Detail: LastLine(err.Error())}}, nil
+	}
+	results := parseChecks(res, checks)
+	var out []Check
+	for i, ch := range checks {
+		c, ok := results[i]
+		if !ok {
+			c = Check{Name: ch.name, Detail: "no result from the server"}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+type check struct{ name, script string }
+
+func serverChecks(s *Server) []check {
 	checks := []check{
 		{"reachable", "hostname; uname -m"},
 		{"sudo without password", "sudo -n true && echo yes"},
@@ -51,16 +76,10 @@ func Test(s *Server) ([]Check, error) {
 	if s.Capture.Interface != "" || len(s.Capture.Networks) > 0 {
 		checks = append(checks, check{"sensor", "sudo -n " + remoteBinary + " capture status"})
 	}
-	// One connection for all checks: each runs in its own subshell, and its
-	// exit code and output come back framed by markers.
-	var script strings.Builder
-	for i, ch := range checks {
-		fmt.Fprintf(&script, "echo '@@%d'; ( %s ) 2>&1; rc=$?; echo; echo \"@@rc $rc\"\n", i, ch.script)
-	}
-	res, err := s.Run(script.String())
-	if err != nil && res == "" {
-		return []Check{{Name: "reachable", OK: false, Detail: LastLine(err.Error())}}, nil
-	}
+	return checks
+}
+
+func parseChecks(res string, checks []check) map[int]Check {
 	results := map[int]Check{}
 	current, lines := -1, []string(nil)
 	for _, line := range strings.Split(res, "\n") {
@@ -79,15 +98,7 @@ func Test(s *Server) ([]Check, error) {
 			lines = append(lines, line)
 		}
 	}
-	var out []Check
-	for i, ch := range checks {
-		c, ok := results[i]
-		if !ok {
-			c = Check{Name: ch.name, Detail: "no result from the server"}
-		}
-		out = append(out, c)
-	}
-	return out, nil
+	return results
 }
 
 func Start(s *Server) (string, error) {

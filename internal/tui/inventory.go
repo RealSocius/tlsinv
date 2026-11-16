@@ -306,6 +306,36 @@ func (m model) loadRecent() tea.Cmd {
 
 func (m model) renderInventory(width, height int) string {
 	v := m.inventory
+	head := m.inventoryHead()
+	if len(m.cfg.Servers) == 0 {
+		return head + "\n" + styDim.Render("No servers yet. Add one on the Servers tab.")
+	}
+	hosts := m.hosts()
+	if len(hosts) == 0 {
+		return head + "\n" + styDim.Render("No processed runs and no live data yet. On the Servers tab, start a capture or process a run.")
+	}
+
+	hp := pane{title: "Hosts", sel: min(v.host, len(hosts)-1)}
+	for _, h := range hosts {
+		hp.rows = append(hp.rows, fmt.Sprintf("%s %s", padRight(h.Name, 16), styDim.Render(fmt.Sprintf("↑%d ↓%d", len(h.Out), len(h.In)))))
+	}
+	h := hosts[hp.sel]
+
+	items := m.items(h)
+	ip := pane{title: "Connections · " + h.Name, sel: min(v.item, max(0, len(items)-1))}
+	for _, it := range items {
+		ip.rows = append(ip.rows, itemRow(it))
+	}
+
+	dp := pane{title: "Detail", sel: -1}
+	if len(items) > 0 {
+		dp.rows = v.itemDetail(items[ip.sel])
+	}
+	return head + "\n" + renderPanes([3]pane{hp, ip, dp}, v.focus, width, height-1)
+}
+
+func (m model) inventoryHead() string {
+	v := m.inventory
 	head := styHeading.Render("INVENTORY")
 	if v.filter != "" || v.filtering {
 		head += "  filter: " + v.filter
@@ -333,61 +363,44 @@ func (m model) renderInventory(width, height int) string {
 			head += "  " + styFail.Render(name+": "+err.Error())
 		}
 	}
-	if len(m.cfg.Servers) == 0 {
-		return head + "\n" + styDim.Render("No servers yet. Add one on the Servers tab.")
-	}
-	hosts := m.hosts()
-	if len(hosts) == 0 {
-		return head + "\n" + styDim.Render("No processed runs and no live data yet. On the Servers tab, start a capture or process a run.")
-	}
+	return head
+}
 
-	hp := pane{title: "Hosts", sel: min(v.host, len(hosts)-1)}
-	for _, h := range hosts {
-		hp.rows = append(hp.rows, fmt.Sprintf("%s %s", padRight(h.Name, 16), styDim.Render(fmt.Sprintf("↑%d ↓%d", len(h.Out), len(h.In)))))
+func itemRow(it invItem) string {
+	switch it.kind {
+	case itemHeading:
+		return styHeading.Render(it.title)
+	case itemIn:
+		return fmt.Sprintf("  ← %s %s %s", padRight(it.edge.FromName, 24),
+			padRight(styDim.Render(it.edge.JA4a()), 11), seenText(it.edge))
+	default:
+		return fmt.Sprintf("  → %s %s %s", padRight(it.edge.Target(), 24),
+			padRight(styDim.Render(it.edge.JA4a()), 11), seenText(it.edge))
 	}
-	h := hosts[hp.sel]
+}
 
-	items := m.items(h)
-	ip := pane{title: "Connections · " + h.Name, sel: min(v.item, max(0, len(items)-1))}
-	for _, it := range items {
-		switch it.kind {
-		case itemHeading:
-			ip.rows = append(ip.rows, styHeading.Render(it.title))
-		case itemIn:
-			ip.rows = append(ip.rows, fmt.Sprintf("  ← %s %s %s", padRight(it.edge.FromName, 24),
-				padRight(styDim.Render(it.edge.JA4a()), 11), seenText(it.edge)))
-		default:
-			ip.rows = append(ip.rows, fmt.Sprintf("  → %s %s %s", padRight(it.edge.Target(), 24),
-				padRight(styDim.Render(it.edge.JA4a()), 11), seenText(it.edge)))
-		}
+func (v inventoryView) itemDetail(it invItem) []string {
+	if it.kind == itemHeading {
+		return []string{styHeading.Render(it.title), styDim.Render("select a connection below it")}
 	}
-
-	dp := pane{title: "Detail", sel: -1}
-	if len(items) > 0 {
-		it := items[ip.sel]
-		if it.kind == itemHeading {
-			dp.rows = []string{styHeading.Render(it.title), styDim.Render("select a connection below it")}
-		} else {
-			dp.rows = edgeDetail(it.edge)
-			dp.rows = append(dp.rows, "", styHeading.Render("recent handshakes"))
-			switch {
-			case it.edge.Live:
-				dp.rows = append(dp.rows, styWarn.Render("live, not processed yet"), styDim.Render("the Live tab shows them; the processed row replaces this one after the next sync"))
-			case v.recentFor != edgeKey(it.edge):
-				dp.rows = append(dp.rows, styDim.Render("loading …"))
-			case v.recentErr != nil:
-				dp.rows = append(dp.rows, styFail.Render(v.recentErr.Error()))
-			default:
-				for i, r := range v.recent {
-					if i == 10 {
-						break
-					}
-					dp.rows = append(dp.rows, fmt.Sprintf("%s  %s", r.Time.Format("01-02 15:04:05"), styDim.Render(r.Run)))
-				}
+	rows := edgeDetail(it.edge)
+	rows = append(rows, "", styHeading.Render("recent handshakes"))
+	switch {
+	case it.edge.Live:
+		rows = append(rows, styWarn.Render("live, not processed yet"), styDim.Render("the Live tab shows them; the processed row replaces this one after the next sync"))
+	case v.recentFor != edgeKey(it.edge):
+		rows = append(rows, styDim.Render("loading …"))
+	case v.recentErr != nil:
+		rows = append(rows, styFail.Render(v.recentErr.Error()))
+	default:
+		for i, r := range v.recent {
+			if i == 10 {
+				break
 			}
+			rows = append(rows, fmt.Sprintf("%s  %s", r.Time.Format("01-02 15:04:05"), styDim.Render(r.Run)))
 		}
 	}
-	return head + "\n" + renderPanes([3]pane{hp, ip, dp}, v.focus, width, height-1)
+	return rows
 }
 
 func edgeDetail(e topology.Edge) []string {

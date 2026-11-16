@@ -41,18 +41,42 @@ func Sync(cfg *Config, s *Server, progress io.Writer) error {
 // processAndCache processes on s and caches its runs' tables in dir.
 func processAndCache(s *Server, dir string, progress io.Writer) error {
 	fmt.Fprintln(progress, "processing on", s.Name)
-	// A run without pcaps or records (an aborted start) has nothing to process; any
-	// other failure is reported, not swallowed.
+	if err := processRemote(s); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := removeRecordingMarkers(dir); err != nil {
+		return err
+	}
+	files, err := copyCached(s, dir)
+	if err != nil {
+		return err
+	}
+	if err := writePcapCounts(s, dir); err != nil {
+		return err
+	}
+	fmt.Fprintf(progress, "synced %d files into %s\n", files, dir)
+	return nil
+}
+
+// processRemote processes every run on s. A run without pcaps or records (an
+// aborted start) has nothing to process; any other failure is reported, not
+// swallowed.
+func processRemote(s *Server) error {
 	if out, err := s.Run("cd " + ShellQuote(s.Runs) + ` && failed=0; for d in ` + run.DirPattern + `/; do
 			[ -n "$(find "$d/` + run.Raw + `" \( -name '*.pcap' -o -name '*.log.gz' \) 2>/dev/null | head -1)" ] || continue
 			` + s.sudo(remoteBinary+` process "$PWD/$d"`) + ` >/dev/null 2>/tmp/tlsinv-process.err || { failed=1; echo "${d%/}: $(tail -1 /tmp/tlsinv-process.err)"; }
 		done; exit $failed`); err != nil {
 		return fmt.Errorf("processing on %s failed: %s", s.Name, strings.TrimSpace(out))
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	// A run that stopped recording on the server must stop here too.
+	return nil
+}
+
+// A run that stopped recording on the server must stop here too; the copy
+// brings the marker back to every run still recording.
+func removeRecordingMarkers(dir string) error {
 	markers, err := filepath.Glob(filepath.Join(dir, "*", run.RecordingMarker))
 	if err != nil {
 		return err
@@ -62,6 +86,10 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func copyCached(s *Server, dir string) (int, error) {
 	var find []string
 	for _, f := range cached {
 		find = append(find, "-path "+ShellQuote("./*/"+f))
@@ -72,7 +100,7 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 	script := "cd " + ShellQuote(s.Runs) + " && files=$(find . -mindepth 2 -maxdepth 3 \\( " + strings.Join(find, " -o ") +
 		` \) -type f) && printf '%s\n' "$files" | while read -r f; do [ -n "$f" ] || continue; echo "$(stat -c %s "$f") $f"; cat "$f"; done`
 	files := 0
-	err = s.stream(script, func(r io.Reader) error {
+	err := s.stream(script, func(r io.Reader) error {
 		br := bufio.NewReader(r)
 		for {
 			header, err := br.ReadString('\n')
@@ -82,38 +110,43 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 			if err != nil {
 				return err
 			}
-			sizeText, name, ok := strings.Cut(strings.TrimSpace(header), " ")
-			size, convErr := strconv.ParseInt(sizeText, 10, 64)
-			if !ok || convErr != nil {
-				return fmt.Errorf("sync from %s: bad header %q", s.Name, header)
-			}
-			target := filepath.Join(dir, filepath.Clean(name))
-			if !strings.HasPrefix(target, dir+string(filepath.Separator)) {
-				return fmt.Errorf("refusing %s from %s: outside the cache", name, s.Name)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			f, err := os.Create(target + ".tmp")
-			if err != nil {
-				return err
-			}
-			if _, err := io.CopyN(f, br, size); err != nil {
-				f.Close()
-				return fmt.Errorf("sync from %s: %s: %w", s.Name, name, err)
-			}
-			if err := f.Close(); err != nil {
-				return err
-			}
-			if err := os.Rename(target+".tmp", target); err != nil {
+			if err := receiveFile(s, dir, header, br); err != nil {
 				return err
 			}
 			files++
 		}
 	})
+	return files, err
+}
+
+func receiveFile(s *Server, dir, header string, br *bufio.Reader) error {
+	sizeText, name, ok := strings.Cut(strings.TrimSpace(header), " ")
+	size, convErr := strconv.ParseInt(sizeText, 10, 64)
+	if !ok || convErr != nil {
+		return fmt.Errorf("sync from %s: bad header %q", s.Name, header)
+	}
+	target := filepath.Join(dir, filepath.Clean(name))
+	if !strings.HasPrefix(target, dir+string(filepath.Separator)) {
+		return fmt.Errorf("refusing %s from %s: outside the cache", name, s.Name)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	f, err := os.Create(target + ".tmp")
 	if err != nil {
 		return err
 	}
+	if _, err := io.CopyN(f, br, size); err != nil {
+		f.Close()
+		return fmt.Errorf("sync from %s: %s: %w", s.Name, name, err)
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(target+".tmp", target)
+}
+
+func writePcapCounts(s *Server, dir string) error {
 	counts, err := s.Run("cd " + ShellQuote(s.Runs) + " && for d in " + run.DirPattern + "/; do echo \"${d%/} $(find \"$d/" + run.Raw + "\" -name '*.pcap' 2>/dev/null | wc -l)\"; done")
 	if err != nil {
 		return err
@@ -125,7 +158,6 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 			}
 		}
 	}
-	fmt.Fprintf(progress, "synced %d files into %s\n", files, dir)
 	return nil
 }
 
