@@ -1,7 +1,7 @@
-// Package groundtruth records which process opened which TCP connection. It
+// Package attribution records which process opened which TCP connection. It
 // needs root and eBPF, which a passive sensor never has, so it is an optional
 // source of labels (quality A, see README.md), not part of capture.
-package groundtruth
+package attribution
 
 import (
 	"bufio"
@@ -17,7 +17,7 @@ import (
 var connectProgram string
 
 // Oracle streams one JSON line per connection to out until bpftrace exits.
-func Oracle(out io.Writer) error {
+func Trace(out io.Writer) error {
 	cmd := exec.Command("bpftrace", "-e", connectProgram)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()

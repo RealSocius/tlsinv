@@ -12,9 +12,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/RealSocius/tlsinv/attribution"
 	"github.com/RealSocius/tlsinv/capture"
 	"github.com/RealSocius/tlsinv/evaluate"
-	groundtruth "github.com/RealSocius/tlsinv/ground-truth"
 	"github.com/RealSocius/tlsinv/ingest"
 	"github.com/RealSocius/tlsinv/internal/docker"
 	"github.com/RealSocius/tlsinv/internal/pipeline"
@@ -91,7 +91,7 @@ func dispatch(args []string) error {
 	case "server":
 		return serverCmd(args[1:])
 	case "oracle":
-		return groundtruth.Oracle(os.Stdout)
+		return attribution.Trace(os.Stdout)
 	case "run":
 		return runCmd(args[1:])
 	case "runs":

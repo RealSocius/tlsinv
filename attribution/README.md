@@ -1,4 +1,4 @@
-# ground-truth
+# attribution
 
 Records which process opened which TCP connection: the labels `label` joins
 to handshakes. Flags: [root README](../README.md#commands).

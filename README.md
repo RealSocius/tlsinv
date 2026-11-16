@@ -6,7 +6,7 @@ calibrated, measurable confidence. Nothing is sent, scanned or probed.
 
 Status: capture, ingest, labelling, JA4 verification, integrity checks and the
 resolver (fit, calibrate, test, apply) work. Label adapters for declared
-infrastructure (quality B, see [ground-truth](ground-truth/README.md)) do not
+infrastructure (quality B, see [attribution](attribution/README.md)) do not
 exist yet.
 
 A TLS fingerprint identifies the library that produced the handshake, not the
@@ -19,14 +19,14 @@ answer, and measures whether that probability is calibrated.
 ```
 capture ──raw/──▶ process ──derived/ssl.parquet──▶ label, verify, integrity ──labelled.parquet──▶ resolve
                                                       ▲
-ground-truth (oracle) ──raw/<host>.oracle.json────────┘
+attribution (oracle) ───raw/<host>.oracle.json────────┘
                          run: the on-disk layout every step reads and writes
 ```
 
 | Step | Package | Command | Writes |
 |---|---|---|---|
 | Capture | [`capture/`](capture/README.md) | `capture start` | `raw/zeek/`, `raw/pcap/`, `live/` |
-| Ground truth | [`ground-truth/`](ground-truth/README.md) | `oracle`, `capture start --oracle` | `raw/<host>.oracle.json` |
+| Attribution | [`attribution/`](attribution/README.md) | `oracle`, `capture start --oracle` | `raw/<host>.oracle.json` |
 | Ingest | [`ingest/`](ingest/README.md) | `process` | `derived/ssl.parquet`, `derived/pcap_ssl.parquet` |
 | Evaluate | [`evaluate/`](evaluate/README.md) | `label`, `verify`, `integrity` | `derived/labelled.parquet`, `ja4_verify.parquet`, `coverage.parquet`, … |
 | Resolve | [`resolve/`](resolve/README.md) | `resolve`, `resolve apply` | `derived/resolve/<name>/` |
