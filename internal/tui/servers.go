@@ -88,14 +88,15 @@ func (v serversView) key(m model, key string) (tea.Model, tea.Cmd) {
 			m.status, m.statusErr = "press d again to remove "+s.Name+" from the config (its runs stay on disk)", false
 			return m, nil
 		}
-		delete(m.live.readers, s.Name)
+		name := s.Name
+		delete(m.live.readers, name)
 		m.cfg.Servers = append(m.cfg.Servers[:m.servers.sel], m.cfg.Servers[m.servers.sel+1:]...)
 		m.servers.sel, m.servers.confirmDel = max(0, m.servers.sel-1), false
 		if err := m.cfg.Save(); err != nil {
 			m.status, m.statusErr = "✗ save config: "+err.Error(), true
 			return m, nil
 		}
-		m.status, m.statusErr = "✓ removed "+s.Name, false
+		m.status, m.statusErr = "✓ removed "+name, false
 		return m, tea.Batch(m.loadRuns(), m.loadInventory())
 	case "a":
 		return m.runSteps(pipeline.Steps)
