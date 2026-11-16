@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -45,15 +46,16 @@ func (lr *Reader) Poll() ([]topology.LiveEvent, error) {
 	if err != nil {
 		return nil, err
 	}
+	offsets := maps.Clone(lr.offsets)
 	var events []topology.LiveEvent
 	for _, l := range logs {
-		if l.size < lr.offsets[l.path] {
-			lr.offsets[l.path] = 0
+		if l.size < offsets[l.path] {
+			offsets[l.path] = 0
 		}
-		if l.size == lr.offsets[l.path] {
+		if l.size == offsets[l.path] {
 			continue
 		}
-		data, err := lr.read(l.path, lr.offsets[l.path], l.size)
+		data, err := lr.read(l.path, offsets[l.path], l.size)
 		if err != nil {
 			return nil, err
 		}
@@ -61,13 +63,14 @@ func (lr *Reader) Poll() ([]topology.LiveEvent, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", l.path, err)
 		}
-		lr.offsets[l.path] += consumed
+		offsets[l.path] += consumed
 		for _, e := range parsed {
 			e.Server = lr.server.Name
 			e.FromName, e.ToName = store.NameOf(lr.server, known, e.From), store.NameOf(lr.server, known, e.To)
 			events = append(events, e)
 		}
 	}
+	lr.offsets = offsets
 	return events, nil
 }
 
