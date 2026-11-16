@@ -59,8 +59,8 @@ func Inventory(s *server.Server) ([]Host, error) {
 	}
 	err = duck.JSON(s.DataDir(), `SELECT ip, ja4, count(*) AS handshakes,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
-			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS labels,
-			list(sni ORDER BY n DESC)[1:3] AS talks_to
+			list(DISTINCT label ORDER BY label) FILTER (WHERE label IS NOT NULL) AS labels,
+			list(sni ORDER BY n DESC, sni)[1:3] AS talks_to
 		FROM (SELECT *, count(*) OVER (PARTITION BY ip, ja4, sni) AS n FROM (`+from+`))
 		WHERE ja4 IS NOT NULL GROUP BY ip, ja4`, &rows)
 	if err != nil {
@@ -93,7 +93,7 @@ func Inventory(s *server.Server) ([]Host, error) {
 	}
 	list := make([]Host, 0, len(hosts))
 	for _, h := range hosts {
-		sort.Slice(h.Services, func(i, j int) bool { return h.Services[i].Handshakes > h.Services[j].Handshakes })
+		sort.Slice(h.Services, func(i, j int) bool { return serviceLess(h.Services[i], h.Services[j]) })
 		list = append(list, *h)
 	}
 	sort.Slice(list, func(i, j int) bool { return hostLess(list[i], list[j]) })
@@ -166,7 +166,7 @@ func hostLess(a, b Host) bool {
 	if aNamed != bNamed {
 		return aNamed
 	}
-	if aNamed {
+	if aNamed && a.Name != b.Name {
 		return a.Name < b.Name
 	}
 	aIP, errA := netip.ParseAddr(a.IP)
@@ -175,6 +175,13 @@ func hostLess(a, b Host) bool {
 		return a.IP < b.IP
 	}
 	return aIP.Less(bIP)
+}
+
+func serviceLess(a, b Service) bool {
+	if a.Handshakes != b.Handshakes {
+		return a.Handshakes > b.Handshakes
+	}
+	return a.JA4 < b.JA4
 }
 
 // machineNames maps addresses to the machine names lab runs record in
