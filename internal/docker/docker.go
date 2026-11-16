@@ -8,9 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/RealSocius/tlsinv"
 	"github.com/RealSocius/tlsinv/internal/sh"
+	"github.com/RealSocius/tlsinv/run"
 )
 
 const (
@@ -69,4 +71,46 @@ func Workers() (string, error) {
 		return "", fmt.Errorf("TLSINV_WORKERS=%q: use a whole number of at least 1", v)
 	}
 	return v, nil
+}
+
+// EnsureImage builds image unless it exists.
+func EnsureImage(image string) error {
+	if _, err := ImageID(image); err != nil {
+		return Build(image, io.Discard)
+	}
+	return nil
+}
+
+// EachPcap runs script over the pcaps of runDir in one container of image, in
+// parallel: started one container per file, the container start dominated.
+// The script gets the pcap under /run as $1 and its derived name as $2, and
+// writes into /work, which done reads before it is removed.
+func EachPcap(image, runDir, workPrefix string, pcaps []string, script string, done func(work string) error) error {
+	work, err := os.MkdirTemp("", workPrefix)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	var list strings.Builder
+	for _, p := range pcaps {
+		fmt.Fprintf(&list, "%s %s\n", p, run.DerivedName(p))
+	}
+	if err := os.WriteFile(filepath.Join(work, "list"), []byte(list.String()), 0o644); err != nil {
+		return err
+	}
+	workers, err := Workers()
+	if err != nil {
+		return err
+	}
+	xargs := `xargs -P ` + workers + ` -n 2 sh -c '` + script + `' _ < /work/list`
+	runDirMount, workMount := runDir+":/run:ro", work+":/work"
+	args := []string{"run", "--rm", "-v", runDirMount, "-v", workMount, image, "sh", "-c", xargs}
+	if image == VerifyImage {
+		// Its entrypoint is the reference script.
+		args = []string{"run", "--rm", "--entrypoint", "sh", "-v", runDirMount, "-v", workMount, image, "-c", xargs}
+	}
+	if _, err := sh.Out("", nil, "docker", args...); err != nil {
+		return err
+	}
+	return done(work)
 }

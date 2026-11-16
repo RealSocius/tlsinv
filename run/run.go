@@ -194,11 +194,15 @@ func DerivedName(pcap string) string {
 }
 
 func (r Run) WriteMeta(meta any) error {
-	data, err := json.MarshalIndent(meta, "", "  ")
+	return WriteJSON(r.Path(MetaFile), meta)
+}
+
+func WriteJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(r.Path(MetaFile), append(data, '\n'), 0o644)
+	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
 func (r Run) ReadMeta(into any) error {

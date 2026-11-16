@@ -23,7 +23,7 @@ func (c conn) run(script string) (string, error) {
 	var cmd *exec.Cmd
 	switch c.server.Connection.Type {
 	case "ssh":
-		cmd = exec.Command("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", c.server.Connection.Target, script)
+		cmd = sshCommand(c.server.Connection.Target, script, "-o", "ConnectTimeout=15")
 	case "local":
 		cmd = exec.Command("sh", "-c", script)
 	default:
@@ -44,7 +44,7 @@ func (c conn) push(local, path string) error {
 		return err
 	}
 	defer f.Close()
-	cmd := exec.Command("ssh", "-o", "BatchMode=yes", c.server.Connection.Target, "cat > "+shellQuote(path))
+	cmd := sshCommand(c.server.Connection.Target, "cat > "+shellQuote(path))
 	cmd.Stdin = f
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -56,7 +56,7 @@ func (c conn) push(local, path string) error {
 
 // stream runs a script on the server and hands its stdout to read.
 func (c conn) stream(script string, read func(io.Reader) error) error {
-	cmd := exec.Command("ssh", "-o", "BatchMode=yes", c.server.Connection.Target, script)
+	cmd := sshCommand(c.server.Connection.Target, script)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -71,6 +71,10 @@ func (c conn) stream(script string, read func(io.Reader) error) error {
 		return fmt.Errorf("%s: %w: %s", c.server.Name, err, strings.TrimSpace(stderr.String()))
 	}
 	return readErr
+}
+
+func sshCommand(target, script string, options ...string) *exec.Cmd {
+	return exec.Command("ssh", append(append([]string{"-o", "BatchMode=yes"}, options...), target, script)...)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

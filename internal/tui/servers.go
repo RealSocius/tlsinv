@@ -240,14 +240,7 @@ func (m model) serverAction(key string) (tea.Model, tea.Cmd) {
 		case "t":
 			var checks []kit.Check
 			checks, err = kit.Test(s)
-			failed := 0
-			for _, c := range checks {
-				mark := "ok  "
-				if !c.OK {
-					mark, failed = "FAIL", failed+1
-				}
-				fmt.Fprintf(&out, "%s %-24s %s\n", mark, c.Name, c.Detail)
-			}
+			failed := kit.PrintChecks(&out, checks)
 			summary = fmt.Sprintf("%d of %d checks ok (o shows them)", len(checks)-failed, len(checks))
 			if err == nil && failed > 0 {
 				err = fmt.Errorf("%d checks failed (o shows them)", failed)
@@ -267,14 +260,9 @@ func (m model) serverAction(key string) (tea.Model, tea.Cmd) {
 			summary = "sensor stopped"
 		case "y":
 			err = kit.Sync(m.cfg, s, &out)
-			summary = lastLineOf(out.String())
+			summary = kit.LastLine(out.String())
 		}
 		return doneMsg{label: label, output: out.String(), summary: summary, err: err, reload: true}
 	})
 	return m, cmd
-}
-
-func lastLineOf(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	return lines[len(lines)-1]
 }

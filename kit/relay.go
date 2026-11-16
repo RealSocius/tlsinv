@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os/exec"
 	"path"
 	"strings"
 )
@@ -114,8 +113,8 @@ func presentOn(processing *Server) (map[string]bool, error) {
 // copyBetween streams a file from one server to another through this
 // machine, written to a temporary name and renamed once complete.
 func copyBetween(from *Server, src string, to *Server, dst string) error {
-	read := exec.Command("ssh", "-o", "BatchMode=yes", from.Connection.Target, "sudo -n cat "+shellQuote(src))
-	write := exec.Command("ssh", "-o", "BatchMode=yes", to.Connection.Target,
+	read := sshCommand(from.Connection.Target, "sudo -n cat "+shellQuote(src))
+	write := sshCommand(to.Connection.Target,
 		"sudo -n mkdir -p "+shellQuote(path.Dir(dst))+" && sudo -n tee "+shellQuote(dst+".tmp")+" >/dev/null && sudo -n chmod 444 "+shellQuote(dst+".tmp")+
 			" && sudo -n mv -f "+shellQuote(dst+".tmp")+" "+shellQuote(dst))
 	pr, pw := io.Pipe()

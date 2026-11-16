@@ -19,6 +19,7 @@ import (
 
 	"github.com/RealSocius/tlsinv"
 	"github.com/RealSocius/tlsinv/internal/docker"
+	"github.com/RealSocius/tlsinv/internal/duck"
 	"github.com/RealSocius/tlsinv/internal/sh"
 	"github.com/RealSocius/tlsinv/run"
 )
@@ -80,10 +81,8 @@ func Verify(r run.Run, out io.Writer) error {
 	if _, err := os.Stat(r.Path("derived", "pcap_ssl.parquet")); err != nil {
 		return fmt.Errorf("%s: no processed pcaps yet, nothing to recompute", r.Dir)
 	}
-	if _, err := docker.ImageID(docker.VerifyImage); err != nil {
-		if err := docker.Build(docker.VerifyImage, io.Discard); err != nil {
-			return err
-		}
+	if err := docker.EnsureImage(docker.VerifyImage); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(r.Path("derived", "reference"), 0o755); err != nil {
 		return err
@@ -209,47 +208,28 @@ func Check(r run.Run, expected []string, out io.Writer) error {
 // references runs the reference implementation over the pcaps in one
 // container, in parallel, and writes derived/reference/<name>.json for each.
 func references(r run.Run, pcaps []string) error {
-	work, err := os.MkdirTemp("", "tlsinv-reference-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(work)
-	var list strings.Builder
-	for _, p := range pcaps {
-		fmt.Fprintf(&list, "%s %s\n", p, run.DerivedName(p))
-	}
-	if err := os.WriteFile(work+"/list", []byte(list.String()), 0o644); err != nil {
-		return err
-	}
-	workers, err := docker.Workers()
-	if err != nil {
-		return err
-	}
-	_, err = sh.Out("", nil, "docker", "run", "--rm", "--entrypoint", "sh", "-v", r.Dir+":/run:ro", "-v", work+":/work",
-		docker.VerifyImage, "-c", `xargs -P `+workers+` -n 2 sh -c '
-			python3 /ja4/ja4.py "/run/$1" -J --ja4 > "/work/$2.json" 2> "/work/$2.err"; echo $? > "/work/$2.exit"' _ < /work/list`)
-	if err != nil {
-		return err
-	}
-	for _, pcap := range pcaps {
-		name := run.DerivedName(pcap)
-		code, err := os.ReadFile(work + "/" + name + ".exit")
-		if err != nil {
-			return fmt.Errorf("%s: reference did not run: %w", pcap, err)
+	return docker.EachPcap(docker.VerifyImage, r.Dir, "tlsinv-reference-", pcaps, `
+			python3 /ja4/ja4.py "/run/$1" -J --ja4 > "/work/$2.json" 2> "/work/$2.err"; echo $? > "/work/$2.exit"`, func(work string) error {
+		for _, pcap := range pcaps {
+			name := run.DerivedName(pcap)
+			code, err := os.ReadFile(work + "/" + name + ".exit")
+			if err != nil {
+				return fmt.Errorf("%s: reference did not run: %w", pcap, err)
+			}
+			if strings.TrimSpace(string(code)) != "0" {
+				msg, _ := os.ReadFile(work + "/" + name + ".err")
+				return fmt.Errorf("%s: reference exit %s: %s", pcap, strings.TrimSpace(string(code)), strings.TrimSpace(string(msg)))
+			}
+			output, err := os.ReadFile(work + "/" + name + ".json")
+			if err != nil {
+				return err
+			}
+			if err := reference(string(output), name, r.Path("derived", "reference", name+".json")); err != nil {
+				return err
+			}
 		}
-		if strings.TrimSpace(string(code)) != "0" {
-			msg, _ := os.ReadFile(work + "/" + name + ".err")
-			return fmt.Errorf("%s: reference exit %s: %s", pcap, strings.TrimSpace(string(code)), strings.TrimSpace(string(msg)))
-		}
-		output, err := os.ReadFile(work + "/" + name + ".json")
-		if err != nil {
-			return err
-		}
-		if err := reference(string(output), name, r.Path("derived", "reference", name+".json")); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // dissector writes, per pcap, the JA4 that Wireshark's TLS dissector computes
@@ -259,40 +239,22 @@ func references(r run.Run, pcaps []string) error {
 // so its exit code is not a failure here; a missing handshake shows up as
 // "zeek only" in derived/ja4_tshark.parquet.
 func dissector(r run.Run, pcaps []string) error {
-	work, err := os.MkdirTemp("", "tlsinv-tshark-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(work)
-	var list strings.Builder
-	for _, p := range pcaps {
-		fmt.Fprintf(&list, "%s %s\n", p, run.DerivedName(p))
-	}
-	if err := os.WriteFile(work+"/list", []byte(list.String()), 0o644); err != nil {
-		return err
-	}
-	workers, err := docker.Workers()
-	if err != nil {
-		return err
-	}
-	if _, err := sh.Out("", nil, "docker", "run", "--rm", "--entrypoint", "sh", "-v", r.Dir+":/run:ro", "-v", work+":/work",
-		docker.VerifyImage, "-c", `xargs -P `+workers+` -n 2 sh -c '
+	return docker.EachPcap(docker.VerifyImage, r.Dir, "tlsinv-tshark-", pcaps, `
 			tshark -r "/run/$1" -Y "tls.handshake.type == 1" -T fields -E header=y -E separator=, -E quote=d \
 				-e ip.src -e ipv6.src -e tcp.srcport -e ip.dst -e ipv6.dst -e tcp.dstport -e tls.handshake.ja4 \
-				> "/work/$2.csv" 2> "/work/$2.err"; true' _ < /work/list`); err != nil {
-		return err
-	}
-	for _, pcap := range pcaps {
-		name := run.DerivedName(pcap)
-		data, err := os.ReadFile(work + "/" + name + ".csv")
-		if err != nil {
-			return fmt.Errorf("%s: tshark did not run: %w", pcap, err)
+				> "/work/$2.csv" 2> "/work/$2.err"; true`, func(work string) error {
+		for _, pcap := range pcaps {
+			name := run.DerivedName(pcap)
+			data, err := os.ReadFile(work + "/" + name + ".csv")
+			if err != nil {
+				return fmt.Errorf("%s: tshark did not run: %w", pcap, err)
+			}
+			if err := os.WriteFile(r.Path("derived", "tshark", name+".csv"), data, 0o644); err != nil {
+				return err
+			}
 		}
-		if err := os.WriteFile(r.Path("derived", "tshark", name+".csv"), data, 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // reference turns the implementation's output for one pcap into JSON lines.
@@ -445,7 +407,7 @@ func sql(r run.Run, file string, w io.Writer) error {
 }
 
 func count(r run.Run, query string) (int, error) {
-	out, err := sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", query)
+	out, err := duck.Scalar(r.Dir, query)
 	if err != nil {
 		return 0, err
 	}

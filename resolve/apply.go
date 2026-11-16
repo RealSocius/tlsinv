@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/RealSocius/tlsinv/internal/sh"
+	"github.com/RealSocius/tlsinv/internal/duck"
 	"github.com/RealSocius/tlsinv/run"
 )
 
@@ -76,7 +76,7 @@ func Apply(r run.Run, modelDir string, progress io.Writer) (string, error) {
 			}
 		}
 	}
-	if err := writeJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
+	if err := run.WriteJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
 		"model_run": saved.Run, "model_tlsinv": saved.Code, "window": saved.Window, "observations": len(obs)}); err != nil {
 		return "", err
 	}
@@ -122,7 +122,7 @@ func Test(r run.Run, modelDir string, opts Options, progress io.Writer) (string,
 			}
 		}
 	}
-	if err := writeJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
+	if err := run.WriteJSON(filepath.Join(out, "config.json"), map[string]any{"run": r.ID(), "tlsinv": code, "model": modelDir,
 		"model_run": saved.Run, "model_tlsinv": saved.Code, "level": saved.Level, "window": saved.Window, "stacks": opts.StacksCSV,
 		"resamples": opts.Resamples, "unit": opts.Unit, "seed": opts.Seed, "handshakes": len(all), "test": len(test),
 		"classes": classCounts(saved.Fit, saved.Calibrate, test), "fitted": res.fitted}); err != nil {
@@ -148,20 +148,16 @@ func readSaved(modelDir string) (savedModel, time.Duration, error) {
 // values, which dedup would keep anyway: a long site run holds tens of millions
 // of repeats that need not pass through memory.
 func loadUnlabelled(runDir string, window time.Duration) ([]observation, error) {
-	out, err := sh.Out(runDir, nil, "duckdb", "-json", "-c", `SELECT ts, "id.orig_h" AS host, ja4, coalesce(ja4s, '') AS ja4s,
-		CAST("id.resp_p" AS VARCHAR) AS port, coalesce(server_name, '') AS sni
-		FROM 'derived/ssl.parquet' WHERE ja4 IS NOT NULL
-		QUALIFY row_number() OVER (PARTITION BY "id.orig_h", floor(ts / `+strconv.FormatFloat(window.Seconds(), 'f', -1, 64)+`), ja4, ja4s, "id.resp_p", server_name ORDER BY ts, uid) = 1
-		ORDER BY ts, uid`)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w (run 'tlsinv process' first)", runDir, err)
-	}
 	var rows []struct {
 		TS                         float64
 		Host, JA4, JA4S, Port, SNI string
 	}
-	if err := json.Unmarshal([]byte(out), &rows); err != nil {
-		return nil, err
+	if err := duck.JSON(runDir, `SELECT ts, "id.orig_h" AS host, ja4, coalesce(ja4s, '') AS ja4s,
+		CAST("id.resp_p" AS VARCHAR) AS port, coalesce(server_name, '') AS sni
+		FROM 'derived/ssl.parquet' WHERE ja4 IS NOT NULL
+		QUALIFY row_number() OVER (PARTITION BY "id.orig_h", floor(ts / `+strconv.FormatFloat(window.Seconds(), 'f', -1, 64)+`), ja4, ja4s, "id.resp_p", server_name ORDER BY ts, uid) = 1
+		ORDER BY ts, uid`, &rows); err != nil {
+		return nil, fmt.Errorf("%s: %w (run 'tlsinv process' first)", runDir, err)
 	}
 	obs := make([]observation, len(rows))
 	for i, r := range rows {

@@ -181,10 +181,7 @@ func captureCmd(args []string) error {
 		if err := fs.Parse(args[1+len(specs):]); err != nil {
 			return err
 		}
-		opts := capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native}
-		if *every != 0 || *window != 0 {
-			opts.Sample = &capture.Sample{Every: capture.Duration(*every), For: capture.Duration(*window), Offset: "random per interval"}
-		}
+		opts := capture.Options{Into: *into, As: *as, Rotate: *rotate, Native: *native, Sample: capture.NewSample(*every, *window)}
 		var r run.Run
 		var err error
 		if len(specs) == 1 && !*oracle && !strings.HasPrefix(specs[0], "docker:") {
@@ -204,11 +201,7 @@ func captureCmd(args []string) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		opts := capture.Options{Rotate: *rotate}
-		if *every != 0 || *window != 0 {
-			opts.Sample = &capture.Sample{Every: capture.Duration(*every), For: capture.Duration(*window), Offset: "random per interval"}
-		}
-		return capture.Refresh(opts)
+		return capture.Refresh(capture.Options{Rotate: *rotate, Sample: capture.NewSample(*every, *window)})
 	case "stop":
 		return capture.Stop()
 	case "status":
@@ -349,15 +342,7 @@ func serverCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		failed := 0
-		for _, c := range checks {
-			mark := "ok  "
-			if !c.OK {
-				mark, failed = "FAIL", failed+1
-			}
-			fmt.Printf("%s %-24s %s\n", mark, c.Name, c.Detail)
-		}
-		if failed > 0 {
+		if failed := kit.PrintChecks(os.Stdout, checks); failed > 0 {
 			return fmt.Errorf("%d checks failed", failed)
 		}
 		return nil

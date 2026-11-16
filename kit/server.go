@@ -116,7 +116,7 @@ func Test(s *Server) ([]Check, error) {
 	}
 	res, err := c.run(script.String())
 	if err != nil && res == "" {
-		return []Check{{Name: "reachable", OK: false, Detail: lastLine(err.Error())}}, nil
+		return []Check{{Name: "reachable", OK: false, Detail: LastLine(err.Error())}}, nil
 	}
 	results := map[int]Check{}
 	current, lines := -1, []string(nil)
@@ -398,7 +398,20 @@ func processAndCache(s *Server, dir string, progress io.Writer) error {
 // server, since the pcaps themselves are not copied.
 const pcapCountFile = ".pcaps"
 
-func lastLine(s string) string {
+// PrintChecks writes one line per check and returns how many failed.
+func PrintChecks(w io.Writer, checks []Check) int {
+	failed := 0
+	for _, c := range checks {
+		mark := "ok  "
+		if !c.OK {
+			mark, failed = "FAIL", failed+1
+		}
+		fmt.Fprintf(w, "%s %-24s %s\n", mark, c.Name, c.Detail)
+	}
+	return failed
+}
+
+func LastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return lines[len(lines)-1]
 }

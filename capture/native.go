@@ -41,18 +41,13 @@ func startNative(r run.Run, pcapDir, iface string, rotate time.Duration, owns bo
 	return os.WriteFile(nativeState, []byte(r.Dir+"\n"+strconv.FormatBool(owns)+"\n"), 0o644)
 }
 
-func nativeActive() bool {
-	state, err := sh.Line("", "systemctl", "is-active", nativeUnit)
-	return err == nil && state == "active"
-}
-
 // stopNative sends SIGTERM through systemd, so tcpdump flushes its last pcap.
 func stopNative() error {
 	data, err := os.ReadFile(nativeState)
 	if err != nil {
 		return fmt.Errorf("native sensor running but its state is missing: %w", err)
 	}
-	if _, err := sh.Out("", nil, "systemctl", "stop", nativeUnit); err != nil {
+	if err := stopUnit(nativeUnit); err != nil {
 		return err
 	}
 	if err := os.Remove(nativeState); err != nil {

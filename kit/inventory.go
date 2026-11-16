@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RealSocius/tlsinv/internal/sh"
+	"github.com/RealSocius/tlsinv/internal/duck"
 )
 
 // Service is, until the resolver exists, one JA4 fingerprint seen from a host.
@@ -52,7 +52,7 @@ func Inventory(s *Server) ([]Host, error) {
 		Labels     []string `json:"labels"`
 		TalksTo    []string `json:"talks_to"`
 	}
-	err = query(s.DataDir(), `SELECT ip, ja4, count(*) AS handshakes,
+	err = duck.JSON(s.DataDir(), `SELECT ip, ja4, count(*) AS handshakes,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
 			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS labels,
 			list(sni ORDER BY n DESC)[1:3] AS talks_to
@@ -111,7 +111,7 @@ func Handshakes(s *Server, ip, ja4 string) ([]Handshake, error) {
 		Run  string `json:"run"`
 		Dst  string `json:"dst"`
 	}
-	err = query(s.DataDir(), `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run, dst
+	err = duck.JSON(s.DataDir(), `SELECT strftime(t, '%Y-%m-%dT%H:%M:%SZ') AS time, run, dst
 		FROM (`+from+`) WHERE `+where+` ORDER BY t DESC LIMIT 500`, &rows)
 	if err != nil {
 		return nil, err
@@ -151,17 +151,6 @@ func handshakeSource(s *Server) (string, error) {
 	}
 	return `SELECT h.*, l.comm AS label FROM (` + src + `) h
 		LEFT JOIN (SELECT DISTINCT uid, comm FROM read_parquet('*/derived/labelled.parquet')) l USING (uid)`, nil
-}
-
-func query(dir, sql string, into any) error {
-	out, err := sh.Out(dir, nil, "duckdb", "-json", "-c", sql)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(out) == "" {
-		return nil
-	}
-	return json.Unmarshal([]byte(out), into)
 }
 
 func literal(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

@@ -2,7 +2,10 @@ package kit
 
 import (
 	"sort"
+	"strings"
 	"time"
+
+	"github.com/RealSocius/tlsinv/internal/duck"
 )
 
 // Edge is every handshake from one host to one destination with one
@@ -50,7 +53,7 @@ func Edges(cfg *Config, s *Server) ([]Edge, error) {
 	// A destination is its server name where the client sent one: services
 	// behind a CDN answer from many changing addresses, and grouping by address
 	// split one connection into many.
-	err = query(s.DataDir(), `SELECT ip, min(dst) AS dst, count(DISTINCT dst) AS addresses, coalesce(sni, '') AS sni, ja4, count(*) AS n,
+	err = duck.JSON(s.DataDir(), `SELECT ip, min(dst) AS dst, count(DISTINCT dst) AS addresses, coalesce(sni, '') AS sni, ja4, count(*) AS n,
 			strftime(min(t), '%Y-%m-%dT%H:%M:%SZ') AS first, strftime(max(t), '%Y-%m-%dT%H:%M:%SZ') AS last,
 			list(DISTINCT label) FILTER (WHERE label IS NOT NULL) AS processes,
 			strftime(min(min(t)) OVER (), '%Y-%m-%dT%H:%M:%SZ') AS earliest
@@ -130,6 +133,12 @@ func (e Edge) Target() string {
 		return e.To
 	}
 }
+
+// JA4a is the readable part of the fingerprint.
+func (e Edge) JA4a() string { return strings.SplitN(e.JA4, "_", 2)[0] }
+
+// callKey is what a host calls: the target with the fingerprint.
+func (e Edge) callKey() string { return e.Target() + "\x00" + e.JA4 }
 
 // knownHosts maps the addresses the server can name: machines from lab runs
 // and hosts named in the config.

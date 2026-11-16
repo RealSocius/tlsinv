@@ -42,7 +42,7 @@ func (l *LiveEdges) Add(cfg *Config, events []LiveEvent, now time.Time) {
 			continue
 		}
 		l.seen[tuple] = e.Time
-		key := e.Server + "\x00" + e.FromName + "\x00" + liveTarget(e) + "\x00" + e.JA4
+		key := liveKey(e.Server, e.FromName, liveTarget(e), e.JA4)
 		le, ok := l.edges[key]
 		if !ok {
 			internal := e.ToName != e.To || Internal(e.To, nil)
@@ -91,7 +91,7 @@ func (l *LiveEdges) Edges(cfg *Config, now time.Time) []LiveEdge {
 	SortEdges(cfg, all)
 	out := make([]LiveEdge, 0, len(all))
 	for _, e := range all {
-		out = append(out, byKey[e.Server+"\x00"+e.FromName+"\x00"+e.Target()+"\x00"+e.JA4])
+		out = append(out, byKey[liveKey(e.Server, e.FromName, e.Target(), e.JA4)])
 	}
 	return out
 }
@@ -102,16 +102,20 @@ func (l *LiveEdges) Edges(cfg *Config, now time.Time) []LiveEdge {
 func MergeLive(cfg *Config, processed []Edge, live []LiveEdge) []Edge {
 	have := map[string]bool{}
 	for _, e := range processed {
-		have[e.From+"\x00"+e.Target()+"\x00"+e.JA4] = true
+		have[e.From+"\x00"+e.callKey()] = true
 	}
 	merged := append([]Edge(nil), processed...)
 	for _, e := range live {
-		if !have[e.From+"\x00"+e.Target()+"\x00"+e.JA4] {
+		if !have[e.From+"\x00"+e.callKey()] {
 			merged = append(merged, e.Edge)
 		}
 	}
 	SortEdges(cfg, merged)
 	return merged
+}
+
+func liveKey(server, fromName, target, ja4 string) string {
+	return server + "\x00" + fromName + "\x00" + target + "\x00" + ja4
 }
 
 // liveTarget is the destination as Edge.Target reads it, so live and
@@ -148,7 +152,7 @@ func Sources(edges []LiveEdge) []Source {
 	for host, es := range byHost {
 		calls := make([]string, 0, len(es))
 		for _, e := range es {
-			calls = append(calls, e.Target()+"\x00"+e.JA4)
+			calls = append(calls, e.callKey())
 		}
 		sort.Strings(calls)
 		signature := strings.Join(calls, "\x01")
@@ -162,7 +166,7 @@ func Sources(edges []LiveEdge) []Source {
 		for _, host := range members {
 			for _, e := range byHost[host] {
 				s.InWindow += e.InWindow
-				k := e.Target() + "\x00" + e.JA4
+				k := e.callKey()
 				i, ok := merged[k]
 				if !ok {
 					merged[k] = len(s.Edges)

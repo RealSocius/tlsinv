@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RealSocius/tlsinv/internal/sh"
+	"github.com/RealSocius/tlsinv/internal/duck"
 	"github.com/RealSocius/tlsinv/run"
 )
 
@@ -93,10 +93,10 @@ func Evaluate(r run.Run, opts Options, progress io.Writer) (string, error) {
 		}
 	}
 	config["fitted"] = res.fitted
-	if err := writeJSON(filepath.Join(out, "config.json"), config); err != nil {
+	if err := run.WriteJSON(filepath.Join(out, "config.json"), config); err != nil {
 		return "", err
 	}
-	if err := writeJSON(filepath.Join(out, "model.json"), savedModel{Run: r.ID(), Code: code, Level: opts.Level,
+	if err := run.WriteJSON(filepath.Join(out, "model.json"), savedModel{Run: r.ID(), Code: code, Level: opts.Level,
 		Window: opts.Window.String(), Alpha: opts.Alpha, Fit: fit, Calibrate: cal}); err != nil {
 		return "", err
 	}
@@ -363,14 +363,6 @@ func nanToNil(v float64) any {
 	return v
 }
 
-func writeJSON(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
-}
-
 // writeParquet writes rows as JSON lines and has DuckDB turn them into a
 // Parquet file next to them.
 func writeParquet(dir, name string, rows []map[string]any) error {
@@ -390,6 +382,5 @@ func writeParquet(dir, name string, rows []map[string]any) error {
 		return err
 	}
 	defer os.Remove(tmp)
-	_, err = sh.Out(dir, nil, "duckdb", "-c", "COPY (SELECT * FROM read_json_auto('"+name+".jsonl')) TO '"+name+".parquet' (FORMAT parquet)")
-	return err
+	return duck.Exec(dir, "COPY (SELECT * FROM read_json_auto('"+name+".jsonl')) TO '"+name+".parquet' (FORMAT parquet)")
 }

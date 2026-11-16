@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/RealSocius/tlsinv/internal/docker"
+	"github.com/RealSocius/tlsinv/internal/duck"
 	"github.com/RealSocius/tlsinv/internal/sh"
 	"github.com/RealSocius/tlsinv/run"
 )
@@ -74,7 +75,7 @@ func Process(r run.Run, out io.Writer) error {
 	if len(pcaps) > 0 {
 		// filename keeps the source pcap next to every record: a lab pcap is
 		// named after its machine, a site pcap after its hour.
-		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (regexp_extract(filename, '([^/]+)\.json$', 1) AS filename, nullif(ja4, '') AS ja4)
+		if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (regexp_extract(filename, '([^/]+)\.json$', 1) AS filename, nullif(ja4, '') AS ja4)
 			FROM read_json_auto('derived/ssl/*.json', filename = true, union_by_name = true))
 			TO 'derived/pcap_ssl.parquet' (FORMAT parquet)`); err != nil {
 			return err
@@ -92,22 +93,22 @@ func Process(r run.Run, out io.Writer) error {
 		handshakes = recordsOf("ssl")
 	}
 	if streams["capture_loss"] > 0 {
-		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (`+recordsOf("capture_loss")+`) TO 'derived/capture_loss.parquet' (FORMAT parquet)`); err != nil {
+		if err := duck.Exec(r.Dir, `COPY (`+recordsOf("capture_loss")+`) TO 'derived/capture_loss.parquet' (FORMAT parquet)`); err != nil {
 			return err
 		}
 	}
 	if streams["http"] > 0 {
-		if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (nullif(ja4h, '') AS ja4h) FROM (`+recordsOf("http")+`)) TO 'derived/http.parquet' (FORMAT parquet)`); err != nil {
+		if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4h, '') AS ja4h) FROM (`+recordsOf("http")+`)) TO 'derived/http.parquet' (FORMAT parquet)`); err != nil {
 			return err
 		}
 	}
 	// Zeek writes an ssl record without JA4 when it saw the connection's TLS
 	// but not its ClientHello (B30); that is no fingerprint, so it is NULL here
 	// like a connection without TLS, not an empty value counted as one.
-	if _, err := sh.Out(r.Dir, nil, "duckdb", "-c", `COPY (SELECT * REPLACE (nullif(ja4, '') AS ja4) FROM (`+handshakes+`)) TO 'derived/ssl.parquet' (FORMAT parquet)`); err != nil {
+	if err := duck.Exec(r.Dir, `COPY (SELECT * REPLACE (nullif(ja4, '') AS ja4) FROM (`+handshakes+`)) TO 'derived/ssl.parquet' (FORMAT parquet)`); err != nil {
 		return err
 	}
-	count, err := sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", "SELECT count(*) FROM 'derived/ssl.parquet'")
+	count, err := duck.Scalar(r.Dir, "SELECT count(*) FROM 'derived/ssl.parquet'")
 	fmt.Fprintf(out, "%s: %s handshakes from %d records, %d pcaps\n", r.Path("derived", "ssl.parquet"), count, len(records), len(pcaps))
 	return err
 }
@@ -134,11 +135,7 @@ func checkProvenance(r run.Run) error {
 	path := r.Path("derived", "provenance.json")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		data, err := json.MarshalIndent(current, "", "  ")
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(path, append(data, '\n'), 0o644)
+		return run.WriteJSON(path, current)
 	}
 	if err != nil {
 		return err
@@ -153,9 +150,7 @@ func checkProvenance(r run.Run) error {
 	return nil
 }
 
-// zeek runs Zeek over the given pcaps of a run, in one container and in
-// parallel: started one container per file, the container start dominated.
-// Each pcap yields derived/ssl/<name>.json and a .log with remarks.
+// zeek runs Zeek over the given pcaps of a run. Each pcap yields derived/ssl/<name>.json and a .log with remarks.
 //
 // A sensor that dies mid-write leaves a partial last packet. Zeek stops there
 // with exit 1 and drops every connection still open at that point. tcpdump -r
@@ -165,76 +160,57 @@ func checkProvenance(r run.Run) error {
 // -C: virtual NICs offload checksum computation, so Zeek would drop every
 // packet as corrupt and silently produce no ssl.log at all.
 func zeek(r run.Run, pcaps []string, progress io.Writer) error {
-	work, err := os.MkdirTemp("", "tlsinv-zeek-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(work)
-	var list strings.Builder
-	for _, p := range pcaps {
-		fmt.Fprintf(&list, "%s %s\n", p, run.DerivedName(p))
-	}
-	if err := os.WriteFile(filepath.Join(work, "list"), []byte(list.String()), 0o644); err != nil {
-		return err
-	}
-	workers, err := docker.Workers()
-	if err != nil {
-		return err
-	}
-	_, err = sh.Out("", nil, "docker", "run", "--rm", "-v", r.Dir+":/run:ro", "-v", work+":/work",
-		docker.SensorImage, "sh", "-c", `xargs -P `+workers+` -n 2 sh -c '
+	return docker.EachPcap(docker.SensorImage, r.Dir, "tlsinv-zeek-", pcaps, `
 			d="/work/$2"; mkdir -p "$d" && cd "$d"
 			tcpdump -r "/run/$1" -w clean.pcap 2>tcpdump.err
 			zeek -C -r clean.pcap local LogAscii::use_json=T >/dev/null 2>zeek.err; echo $? > exit
-			rm -f clean.pcap' _ < /work/list`)
-	if err != nil {
-		return err
-	}
-	for _, pcap := range pcaps {
-		name := run.DerivedName(pcap)
-		dir := filepath.Join(work, name)
-		code, err := os.ReadFile(filepath.Join(dir, "exit"))
-		if err != nil {
-			return fmt.Errorf("%s: zeek did not run: %w", pcap, err)
-		}
-		if strings.TrimSpace(string(code)) != "0" {
-			msg, _ := os.ReadFile(filepath.Join(dir, "zeek.err"))
-			return fmt.Errorf("%s: zeek exit %s: %s", pcap, strings.TrimSpace(string(code)), strings.TrimSpace(string(msg)))
-		}
-		var remarks []string
-		if trunc, err := os.ReadFile(filepath.Join(dir, "tcpdump.err")); err == nil {
-			for _, line := range strings.Split(string(trunc), "\n") {
-				if strings.Contains(line, "truncated") {
-					remarks = append(remarks, pcap+": "+strings.TrimSpace(line))
+			rm -f clean.pcap`, func(work string) error {
+		for _, pcap := range pcaps {
+			name := run.DerivedName(pcap)
+			dir := filepath.Join(work, name)
+			code, err := os.ReadFile(filepath.Join(dir, "exit"))
+			if err != nil {
+				return fmt.Errorf("%s: zeek did not run: %w", pcap, err)
+			}
+			if strings.TrimSpace(string(code)) != "0" {
+				msg, _ := os.ReadFile(filepath.Join(dir, "zeek.err"))
+				return fmt.Errorf("%s: zeek exit %s: %s", pcap, strings.TrimSpace(string(code)), strings.TrimSpace(string(msg)))
+			}
+			var remarks []string
+			if trunc, err := os.ReadFile(filepath.Join(dir, "tcpdump.err")); err == nil {
+				for _, line := range strings.Split(string(trunc), "\n") {
+					if strings.Contains(line, "truncated") {
+						remarks = append(remarks, pcap+": "+strings.TrimSpace(line))
+					}
 				}
 			}
-		}
-		ssl, sslErr := os.ReadFile(filepath.Join(dir, "ssl.log"))
-		if os.IsNotExist(sslErr) {
-			// Connections without a TLS handshake are legitimate in a single
-			// file; across a whole run they are the checksum failure, which
-			// 'tlsinv integrity' catches per host.
-			if _, err := os.Stat(filepath.Join(dir, "conn.log")); err == nil {
-				remarks = append(remarks, pcap+": connections but no TLS handshake")
+			ssl, sslErr := os.ReadFile(filepath.Join(dir, "ssl.log"))
+			if os.IsNotExist(sslErr) {
+				// Connections without a TLS handshake are legitimate in a single
+				// file; across a whole run they are the checksum failure, which
+				// 'tlsinv integrity' catches per host.
+				if _, err := os.Stat(filepath.Join(dir, "conn.log")); err == nil {
+					remarks = append(remarks, pcap+": connections but no TLS handshake")
+				}
+			} else if sslErr != nil {
+				return sslErr
 			}
-		} else if sslErr != nil {
-			return sslErr
+			target := r.Path("derived", "ssl", name+".json")
+			if err := os.WriteFile(strings.TrimSuffix(target, ".json")+".log", []byte(strings.Join(remarks, "\n")), 0o644); err != nil {
+				return err
+			}
+			for _, remark := range remarks {
+				fmt.Fprintln(progress, remark)
+			}
+			if err := os.WriteFile(target+".tmp", ssl, 0o644); err != nil {
+				return err
+			}
+			if err := os.Rename(target+".tmp", target); err != nil {
+				return err
+			}
 		}
-		target := r.Path("derived", "ssl", name+".json")
-		if err := os.WriteFile(strings.TrimSuffix(target, ".json")+".log", []byte(strings.Join(remarks, "\n")), 0o644); err != nil {
-			return err
-		}
-		for _, remark := range remarks {
-			fmt.Fprintln(progress, remark)
-		}
-		if err := os.WriteFile(target+".tmp", ssl, 0o644); err != nil {
-			return err
-		}
-		if err := os.Rename(target+".tmp", target); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // keepOpenFileLimit passes Go's raised open-file limit on to duckdb: Go

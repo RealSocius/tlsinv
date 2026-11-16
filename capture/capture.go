@@ -62,6 +62,14 @@ type Sample struct {
 	Offset string   `json:"offset"`
 }
 
+// NewSample is the sample the flags ask for, nil when they ask for none.
+func NewSample(every, window time.Duration) *Sample {
+	if every == 0 && window == 0 {
+		return nil
+	}
+	return &Sample{Every: Duration(every), For: Duration(window), Offset: "random per interval"}
+}
+
 type Duration time.Duration
 
 func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
@@ -79,7 +87,7 @@ const (
 
 func Start(iface string, opts Options) (run.Run, error) {
 	name := sensorName(opts.As)
-	if docker.Exists(name) || nativeActive() {
+	if docker.Exists(name) || unitActive(nativeUnit) {
 		return run.Run{}, fmt.Errorf("sensor %s is running already; run 'tlsinv capture stop' first", name)
 	}
 	if opts.Rotate < time.Second {
@@ -269,7 +277,7 @@ func newSiteRun(meta Meta) (run.Run, error) {
 // itself stops recording with it, after its Docker networks are mapped again
 // and its oracle is stopped; a shared run ends with 'tlsinv run seal'.
 func Stop() error {
-	if nativeActive() {
+	if unitActive(nativeUnit) {
 		return stopNative()
 	}
 	names, err := sensors()
@@ -284,14 +292,12 @@ func Stop() error {
 	}
 	owned := map[string][]string{}
 	for _, name := range names {
-		labels, err := sh.Line("", "docker", "container", "inspect", "-f",
-			`{{index .Config.Labels "`+labelRun+`"}}|{{index .Config.Labels "`+labelOwns+`"}}|{{index .Config.Labels "`+labelNetwork+`"}}`, name)
+		dir, owns, network, err := sensorInfo(name)
 		if err != nil {
 			return err
 		}
-		parts := strings.SplitN(strings.ReplaceAll(labels, "<no value>", ""), "|", 3)
-		if parts[1] == "true" {
-			owned[parts[0]] = append(owned[parts[0]], parts[2])
+		if owns {
+			owned[dir] = append(owned[dir], network)
 		}
 	}
 	for dir, networks := range owned {
@@ -308,15 +314,12 @@ func Stop() error {
 		}
 	}
 	for _, name := range names {
-		if _, err := sh.Out("", nil, "docker", "stop", "-t", "30", name); err != nil {
-			return err
-		}
-		if _, err := sh.Out("", nil, "docker", "rm", name); err != nil {
+		if err := removeSensor(name); err != nil {
 			return err
 		}
 	}
-	if oracleActive() {
-		if _, err := sh.Out("", nil, "systemctl", "stop", oracleUnit); err != nil {
+	if unitActive(oracleUnit) {
+		if err := stopUnit(oracleUnit); err != nil {
 			return err
 		}
 	}
@@ -328,6 +331,26 @@ func Stop() error {
 	return nil
 }
 
+// sensorInfo reads a sensor's labels: its run, whether it opened that run
+// itself, and the Docker network it records, if any.
+func sensorInfo(name string) (dir string, owns bool, network string, err error) {
+	labels, err := sh.Line("", "docker", "container", "inspect", "-f",
+		`{{index .Config.Labels "`+labelRun+`"}}|{{index .Config.Labels "`+labelOwns+`"}}|{{index .Config.Labels "`+labelNetwork+`"}}`, name)
+	if err != nil {
+		return "", false, "", err
+	}
+	parts := strings.SplitN(strings.ReplaceAll(labels, "<no value>", ""), "|", 3)
+	return parts[0], parts[1] == "true", parts[2], nil
+}
+
+func removeSensor(name string) error {
+	if _, err := sh.Out("", nil, "docker", "stop", "-t", "30", name); err != nil {
+		return err
+	}
+	_, err := sh.Out("", nil, "docker", "rm", name)
+	return err
+}
+
 // sensors lists this host's sensor containers by their run label.
 func sensors() ([]string, error) {
 	out, err := sh.Out("", nil, "docker", "ps", "-a", "--filter", "label="+labelRun, "--format", "{{.Names}}")
@@ -335,7 +358,7 @@ func sensors() ([]string, error) {
 }
 
 func Status() (string, error) {
-	if nativeActive() {
+	if unitActive(nativeUnit) {
 		return statusNative()
 	}
 	names, err := sensors()
@@ -354,10 +377,10 @@ func Status() (string, error) {
 		}
 		lines = append(lines, strings.TrimPrefix(line, "/"))
 	}
-	if oracleActive() {
+	if unitActive(oracleUnit) {
 		lines = append(lines, "oracle running")
 	}
-	if refreshActive() {
+	if unitActive(refreshUnit + ".timer") {
 		lines = append(lines, "refresh every rotation")
 	}
 	return strings.Join(lines, "\n"), nil

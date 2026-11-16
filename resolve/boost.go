@@ -3,7 +3,6 @@ package resolve
 import (
 	"encoding/csv"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,10 +16,8 @@ import (
 // boost fits scikit-learn's gradient boosting on fit and predicts obs, in
 // the pinned container. A value not seen in fitting is passed as missing.
 func boost(fit, obs []observation, feats []int) ([]prediction, string, error) {
-	if _, err := docker.ImageID(docker.BoostImage); err != nil {
-		if err := docker.Build(docker.BoostImage, io.Discard); err != nil {
-			return nil, "", err
-		}
+	if err := docker.EnsureImage(docker.BoostImage); err != nil {
+		return nil, "", err
 	}
 	work, err := os.MkdirTemp("", "tlsinv-boost-")
 	if err != nil {

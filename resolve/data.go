@@ -14,9 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RealSocius/tlsinv/internal/duck"
 	"gopkg.in/yaml.v3"
-
-	"github.com/RealSocius/tlsinv/internal/sh"
 )
 
 // observation is one connection: where it came from, when, what the sensor saw and
@@ -57,25 +56,22 @@ type regime struct {
 // release, as wget's does (OpenSSL on Ubuntu 24.04, GnuTLS on 26.04); the
 // release of each host comes from the run's meta.json.
 func load(runDir, stacksFile, level string) ([]observation, error) {
-	out, err := sh.Out(runDir, nil, "duckdb", "-json", "-c", `SELECT s.ts, l.host, s.ja4, coalesce(s.ja4s, '') AS ja4s,
-		CAST(s."id.resp_p" AS VARCHAR) AS port, coalesce(s.server_name, '') AS sni, l.comm
-		FROM 'derived/ssl.parquet' s JOIN 'derived/labelled.parquet' l USING (uid)
-		WHERE s.ja4 IS NOT NULL ORDER BY s.ts, s.uid`)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w (run 'tlsinv process' and 'tlsinv label' first)", runDir, err)
-	}
 	var rows []struct {
 		TS                         float64
 		Host, JA4, JA4S, Port, SNI string
 		Comm                       string
 	}
-	if err := json.Unmarshal([]byte(out), &rows); err != nil {
-		return nil, err
+	if err := duck.JSON(runDir, `SELECT s.ts, l.host, s.ja4, coalesce(s.ja4s, '') AS ja4s,
+		CAST(s."id.resp_p" AS VARCHAR) AS port, coalesce(s.server_name, '') AS sni, l.comm
+		FROM 'derived/ssl.parquet' s JOIN 'derived/labelled.parquet' l USING (uid)
+		WHERE s.ja4 IS NOT NULL ORDER BY s.ts, s.uid`, &rows); err != nil {
+		return nil, fmt.Errorf("%s: %w (run 'tlsinv process' and 'tlsinv label' first)", runDir, err)
 	}
 	var stacks map[string]string
 	switch level {
 	case "program":
 	case "stack":
+		var err error
 		if stacks, err = readStacks(stacksFile); err != nil {
 			return nil, err
 		}

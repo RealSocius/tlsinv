@@ -12,7 +12,7 @@ import (
 
 	"github.com/RealSocius/tlsinv/evaluate"
 	"github.com/RealSocius/tlsinv/ingest"
-	"github.com/RealSocius/tlsinv/internal/sh"
+	"github.com/RealSocius/tlsinv/internal/duck"
 	"github.com/RealSocius/tlsinv/run"
 )
 
@@ -141,7 +141,7 @@ func Summary(r run.Run, step Step) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown step %q", step)
 	}
-	return sh.Line(r.Dir, "duckdb", "-noheader", "-list", "-c", q)
+	return duck.Scalar(r.Dir, q)
 }
 
 // pcapCount is the run's pcaps, counted on disk for a local server and taken

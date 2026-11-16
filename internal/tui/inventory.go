@@ -376,10 +376,10 @@ func (m model) renderInventory(width, height int) string {
 			ip.rows = append(ip.rows, styHeading.Render(it.title))
 		case itemIn:
 			ip.rows = append(ip.rows, fmt.Sprintf("  ← %s %s %s", padRight(it.edge.FromName, 24),
-				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), seenText(it.edge)))
+				padRight(styDim.Render(it.edge.JA4a()), 11), seenText(it.edge)))
 		default:
 			ip.rows = append(ip.rows, fmt.Sprintf("  → %s %s %s", padRight(it.edge.Target(), 24),
-				padRight(styDim.Render(strings.SplitN(it.edge.JA4, "_", 2)[0]), 11), seenText(it.edge)))
+				padRight(styDim.Render(it.edge.JA4a()), 11), seenText(it.edge)))
 		}
 	}
 
@@ -412,10 +412,6 @@ func (m model) renderInventory(width, height int) string {
 }
 
 func edgeDetail(e kit.Edge) []string {
-	scope := "external"
-	if e.Internal {
-		scope = "internal"
-	}
 	process := styDim.Render("unknown (only lab runs have an oracle)")
 	switch {
 	case len(e.Processes) > 1:
@@ -425,7 +421,7 @@ func edgeDetail(e kit.Edge) []string {
 	}
 	rows := []string{
 		styHeading.Render(e.FromName + " → " + e.Target()),
-		styDim.Render(scope + " · class " + e.Class),
+		styDim.Render(kit.Scope(e.Internal) + " · class " + e.Class),
 		"",
 		"process      " + process,
 		"address      " + addressText(e),

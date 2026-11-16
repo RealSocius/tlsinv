@@ -94,24 +94,21 @@ func Refresh(opts Options) error {
 	}
 	recording := map[string]map[string]string{}
 	for _, name := range names {
-		labels, err := sh.Line("", "docker", "container", "inspect", "-f",
-			`{{index .Config.Labels "`+labelRun+`"}}|{{index .Config.Labels "`+labelOwns+`"}}|{{index .Config.Labels "`+labelNetwork+`"}}`, name)
+		dir, owns, network, err := sensorInfo(name)
 		if err != nil {
 			return err
 		}
-		parts := strings.SplitN(strings.ReplaceAll(labels, "<no value>", ""), "|", 3)
-		if parts[1] == "true" && parts[2] != "" {
-			if recording[parts[0]] == nil {
-				recording[parts[0]] = map[string]string{}
+		if owns && network != "" {
+			if recording[dir] == nil {
+				recording[dir] = map[string]string{}
 			}
-			recording[parts[0]][parts[2]] = name
+			recording[dir][network] = name
 		}
 	}
-	listed, err := sh.Out("", nil, "docker", "network", "ls", "--filter", "driver=bridge", "--format", "{{.Name}}")
+	live, err := bridgeNetworks()
 	if err != nil {
 		return err
 	}
-	live := strings.Fields(listed)
 	for dir, sensorOf := range recording {
 		r := run.Run{Dir: dir}
 		for network, name := range sensorOf {
@@ -119,10 +116,7 @@ func Refresh(opts Options) error {
 				continue
 			}
 			fmt.Printf("network %s is gone, stopping %s\n", network, name)
-			if _, err := sh.Out("", nil, "docker", "stop", "-t", "30", name); err != nil {
-				return err
-			}
-			if _, err := sh.Out("", nil, "docker", "rm", name); err != nil {
+			if err := removeSensor(name); err != nil {
 				return err
 			}
 			delete(sensorOf, network)
@@ -187,34 +181,38 @@ func startRefresh(r run.Run, opts Options) error {
 // stopRefresh also stops a refresh in progress, so none starts a sensor into
 // a run that is being stopped.
 func stopRefresh() error {
-	if !refreshActive() {
+	if !unitActive(refreshUnit + ".timer") {
 		return nil
 	}
-	if _, err := sh.Out("", nil, "systemctl", "stop", refreshUnit+".timer"); err != nil {
+	if err := stopUnit(refreshUnit + ".timer"); err != nil {
 		return err
 	}
-	if state, err := sh.Line("", "systemctl", "is-active", refreshUnit+".service"); err != nil || state != "active" {
+	if !unitActive(refreshUnit + ".service") {
 		return nil
 	}
-	_, err := sh.Out("", nil, "systemctl", "stop", refreshUnit+".service")
-	return err
+	return stopUnit(refreshUnit + ".service")
 }
 
-func refreshActive() bool {
-	state, err := sh.Line("", "systemctl", "is-active", refreshUnit+".timer")
+func unitActive(unit string) bool {
+	state, err := sh.Line("", "systemctl", "is-active", unit)
 	return err == nil && state == "active"
+}
+
+func stopUnit(unit string) error {
+	_, err := sh.Out("", nil, "systemctl", "stop", unit)
+	return err
 }
 
 // resolveNetwork finds the one Docker network matching pattern, such as
 // app_default_* for whichever blue/green slot is live, and its
 // bridge.
 func resolveNetwork(pattern string) (name, bridge string, err error) {
-	out, err := sh.Out("", nil, "docker", "network", "ls", "--filter", "driver=bridge", "--format", "{{.Name}}")
+	networks, err := bridgeNetworks()
 	if err != nil {
 		return "", "", err
 	}
 	var matches []string
-	for _, n := range strings.Fields(out) {
+	for _, n := range networks {
 		if ok, _ := filepath.Match(pattern, n); ok {
 			matches = append(matches, n)
 		}
@@ -224,6 +222,11 @@ func resolveNetwork(pattern string) (name, bridge string, err error) {
 	}
 	bridge, err = bridgeOf(matches[0])
 	return matches[0], bridge, err
+}
+
+func bridgeNetworks() ([]string, error) {
+	out, err := sh.Out("", nil, "docker", "network", "ls", "--filter", "driver=bridge", "--format", "{{.Name}}")
+	return strings.Fields(out), err
 }
 
 func bridgeOf(network string) (string, error) {
@@ -287,11 +290,6 @@ func startOracle(r run.Run) error {
 		"--property=Restart=always", "--property=StandardOutput=append:"+r.Path("raw", host+".oracle.json"),
 		"--property=StandardError=append:"+r.Path("live", "oracle.err"), self, "oracle")
 	return err
-}
-
-func oracleActive() bool {
-	state, err := sh.Line("", "systemctl", "is-active", oracleUnit)
-	return err == nil && state == "active"
 }
 
 // sensorName is the container of a sensor: one per host, or one per

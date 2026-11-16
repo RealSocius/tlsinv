@@ -158,7 +158,7 @@ func (m model) renderLive(width, height int) string {
 	conns := pane{title: "Calls · " + src.Name, sel: esel}
 	for _, e := range src.Edges {
 		row := fmt.Sprintf("%s %s %s %s", padRight(e.ClassOf(), 16), padRight(e.Target(), 24),
-			padRight(strings.SplitN(e.JA4, "_", 2)[0], 11), fmt.Sprintf("%4d", e.InWindow))
+			padRight(e.JA4a(), 11), fmt.Sprintf("%4d", e.InWindow))
 		if e.InWindow == 0 {
 			row = styDim.Render(row)
 		}
@@ -167,13 +167,9 @@ func (m model) renderLive(width, height int) string {
 
 	e := src.Edges[esel]
 	detail := pane{title: "Detail", sel: -1}
-	scope := "external"
-	if e.Internal {
-		scope = "internal"
-	}
 	detail.rows = []string{
 		styHeading.Render(src.Name + " → " + e.Target()),
-		styDim.Render(scope + " · class " + e.Class),
+		styDim.Render(kit.Scope(e.Internal) + " · class " + e.Class),
 		"",
 		"address      " + addressText(e.Edge),
 		"server name  " + e.SNI,

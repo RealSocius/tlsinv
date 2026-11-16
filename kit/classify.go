@@ -54,10 +54,7 @@ func (c *Config) Priority() []string {
 // Classify names the class of a connection to the destination dst with
 // server name sni. internal says whether dst belongs to our own network.
 func (c *Config) Classify(internal bool, sni string) string {
-	scope := "external"
-	if internal {
-		scope = "internal"
-	}
+	scope := Scope(internal)
 	for _, r := range c.rules() {
 		if r.Scope != "" && r.Scope != scope {
 			continue
@@ -70,6 +67,13 @@ func (c *Config) Classify(internal bool, sni string) string {
 		return r.Class
 	}
 	return "unclassified"
+}
+
+func Scope(internal bool) string {
+	if internal {
+		return "internal"
+	}
+	return "external"
 }
 
 // Internal decides whether an address is ours: a host the server knows by
