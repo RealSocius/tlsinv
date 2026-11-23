@@ -1,0 +1,36 @@
+// connect.bt prints which process opened which TCP connection, as JSON lines.
+//
+// Filters:
+//   newstate 2, 1: SYN_SENT and ESTABLISHED, linked by the socket pointer,
+//     which is stable across both.
+//   protocol 6: TCP.
+//   family 2, 10: AF_INET and AF_INET6; the JDK opens dual-stack sockets and
+//     reaches IPv4 servers through v4-mapped addresses, for which the kernel
+//     fills the v4 fields too; the v6 fields cover native IPv6.
+//
+// Tracepoints are stable kernel ABI; a kprobe on tcp_v4_connect is not.
+
+// SYN_SENT runs in process context and carries pid and comm, but no source
+// port yet.
+tracepoint:sock:inet_sock_set_state
+/args->newstate == 2 && args->protocol == 6 && (args->family == 2 || args->family == 10)/
+{
+  @pid[args->skaddr] = pid;
+  @comm[args->skaddr] = comm;
+}
+
+// ESTABLISHED carries the source port but runs in softirq, where the current
+// process is unrelated.
+tracepoint:sock:inet_sock_set_state
+/args->newstate == 1 && args->protocol == 6 && (args->family == 2 || args->family == 10) && @pid[args->skaddr] != 0/
+{
+  // Epoch, not local time: Zeek logs UTC epochs, and a local offset is wrong
+  // twice a year.
+  printf("{\"ts\":%s,\"family\":%d,\"saddr\":\"%s\",\"saddr6\":\"%s\",\"sport\":%d,\"daddr\":\"%s\",\"daddr6\":\"%s\",\"dport\":%d,\"pid\":%d,\"comm\":\"%s\"}\n",
+    strftime("%s", nsecs), args->family, ntop(args->saddr), ntop(args->saddr_v6), args->sport,
+    ntop(args->daddr), ntop(args->daddr_v6), args->dport, @pid[args->skaddr], @comm[args->skaddr]);
+  delete(@pid[args->skaddr]);
+  delete(@comm[args->skaddr]);
+}
+
+END { clear(@pid); clear(@comm); }
