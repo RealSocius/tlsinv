@@ -94,24 +94,20 @@ func Evaluate(recording run.Run, options model.EvaluationOptions, progress io.Wr
 	return resultDirectory, collected.Write(resultDirectory)
 }
 
-// splitParts divides the handshakes into the split's parts, folds repeats
-// within each part and drops the holdout classes from fitting and calibration.
-// Folding after the split keeps a time boundary inside a fold window from
-// moving test observations into calibration.
+// splitParts folds repeats, divides the handshakes into the split's parts and
+// drops the holdout classes from fitting and calibration. Folding comes first
+// on purpose: a repeat that straddles a time boundary stays on one side
+// instead of appearing in both calibration and test.
 func splitParts(
 	handshakes []model.Observation,
 	split model.Split,
 	window time.Duration,
 	holdout []string,
 ) (fitPart, calibrationPart, testPart []model.Observation, err error) {
-	fitPart, calibrationPart, testPart, err = dataset.ApplySplit(split, handshakes)
+	fitPart, calibrationPart, testPart, err = dataset.ApplySplit(split, dataset.Deduplicate(handshakes, model.DeduplicationFeatures, window))
 	if err != nil {
 		return nil, nil, nil, err
 	}
-
-	fitPart = dataset.Deduplicate(fitPart, model.DeduplicationFeatures, window)
-	calibrationPart = dataset.Deduplicate(calibrationPart, model.DeduplicationFeatures, window)
-	testPart = dataset.Deduplicate(testPart, model.DeduplicationFeatures, window)
 
 	if fitPart, calibrationPart, err = dataset.WithoutClasses(fitPart, calibrationPart, holdout); err != nil {
 		return nil, nil, nil, err
